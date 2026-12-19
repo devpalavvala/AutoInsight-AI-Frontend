@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## App architecture
+- Use TanStack Start file routes with shared navigation in the root workspace shell to keep every tool independently addressable.
+- Keep the existing external FastAPI backend; integrate only verified OpenAPI operations through a centralized API client once the URL is supplied, never invent endpoints or introduce replacement data/auth services.
+- Treat disconnected screens as preview-only: display unavailable values and disable remote operations rather than fabricate results.
