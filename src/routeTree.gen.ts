@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AnalysisRouteImport } from './routes/analysis'
+import { Route as AnalystRouteImport } from './routes/analyst'
 import { Route as AssistantRouteImport } from './routes/assistant'
 import { Route as AutomlRouteImport } from './routes/automl'
 import { Route as DatasetsRouteImport } from './routes/datasets'
@@ -21,6 +22,7 @@ import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as VisualizationsRouteImport } from './routes/visualizations'
+import { Route as DatasetsDatasetIdRouteImport } from './routes/datasets.$datasetId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -30,6 +32,11 @@ const IndexRoute = IndexRouteImport.update({
 const AnalysisRoute = AnalysisRouteImport.update({
   id: '/analysis',
   path: '/analysis',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AnalystRoute = AnalystRouteImport.update({
+  id: '/analyst',
+  path: '/analyst',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AssistantRoute = AssistantRouteImport.update({
@@ -82,13 +89,19 @@ const VisualizationsRoute = VisualizationsRouteImport.update({
   path: '/visualizations',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DatasetsDatasetIdRoute = DatasetsDatasetIdRouteImport.update({
+  id: '/$datasetId',
+  path: '/$datasetId',
+  getParentRoute: () => DatasetsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/analysis': typeof AnalysisRoute
+  '/analyst': typeof AnalystRoute
   '/assistant': typeof AssistantRoute
   '/automl': typeof AutomlRoute
-  '/datasets': typeof DatasetsRoute
+  '/datasets': typeof DatasetsRouteWithChildren
   '/forecasting': typeof ForecastingRoute
   '/login': typeof LoginRoute
   '/patterns': typeof PatternsRoute
@@ -96,13 +109,15 @@ export interface FileRoutesByFullPath {
   '/reports': typeof ReportsRoute
   '/settings': typeof SettingsRoute
   '/visualizations': typeof VisualizationsRoute
+  '/datasets/$datasetId': typeof DatasetsDatasetIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/analysis': typeof AnalysisRoute
+  '/analyst': typeof AnalystRoute
   '/assistant': typeof AssistantRoute
   '/automl': typeof AutomlRoute
-  '/datasets': typeof DatasetsRoute
+  '/datasets': typeof DatasetsRouteWithChildren
   '/forecasting': typeof ForecastingRoute
   '/login': typeof LoginRoute
   '/patterns': typeof PatternsRoute
@@ -110,14 +125,16 @@ export interface FileRoutesByTo {
   '/reports': typeof ReportsRoute
   '/settings': typeof SettingsRoute
   '/visualizations': typeof VisualizationsRoute
+  '/datasets/$datasetId': typeof DatasetsDatasetIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/analysis': typeof AnalysisRoute
+  '/analyst': typeof AnalystRoute
   '/assistant': typeof AssistantRoute
   '/automl': typeof AutomlRoute
-  '/datasets': typeof DatasetsRoute
+  '/datasets': typeof DatasetsRouteWithChildren
   '/forecasting': typeof ForecastingRoute
   '/login': typeof LoginRoute
   '/patterns': typeof PatternsRoute
@@ -125,12 +142,14 @@ export interface FileRoutesById {
   '/reports': typeof ReportsRoute
   '/settings': typeof SettingsRoute
   '/visualizations': typeof VisualizationsRoute
+  '/datasets/$datasetId': typeof DatasetsDatasetIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/analysis'
+    | '/analyst'
     | '/assistant'
     | '/automl'
     | '/datasets'
@@ -141,10 +160,12 @@ export interface FileRouteTypes {
     | '/reports'
     | '/settings'
     | '/visualizations'
+    | '/datasets/$datasetId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/analysis'
+    | '/analyst'
     | '/assistant'
     | '/automl'
     | '/datasets'
@@ -155,10 +176,12 @@ export interface FileRouteTypes {
     | '/reports'
     | '/settings'
     | '/visualizations'
+    | '/datasets/$datasetId'
   id:
     | '__root__'
     | '/'
     | '/analysis'
+    | '/analyst'
     | '/assistant'
     | '/automl'
     | '/datasets'
@@ -169,14 +192,16 @@ export interface FileRouteTypes {
     | '/reports'
     | '/settings'
     | '/visualizations'
+    | '/datasets/$datasetId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AnalysisRoute: typeof AnalysisRoute
+  AnalystRoute: typeof AnalystRoute
   AssistantRoute: typeof AssistantRoute
   AutomlRoute: typeof AutomlRoute
-  DatasetsRoute: typeof DatasetsRoute
+  DatasetsRoute: typeof DatasetsRouteWithChildren
   ForecastingRoute: typeof ForecastingRoute
   LoginRoute: typeof LoginRoute
   PatternsRoute: typeof PatternsRoute
@@ -200,6 +225,13 @@ declare module '@tanstack/react-router' {
       path: '/analysis'
       fullPath: '/analysis'
       preLoaderRoute: typeof AnalysisRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/analyst': {
+      id: '/analyst'
+      path: '/analyst'
+      fullPath: '/analyst'
+      preLoaderRoute: typeof AnalystRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/assistant': {
@@ -272,15 +304,35 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof VisualizationsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/datasets/$datasetId': {
+      id: '/datasets/$datasetId'
+      path: '/$datasetId'
+      fullPath: '/datasets/$datasetId'
+      preLoaderRoute: typeof DatasetsDatasetIdRouteImport
+      parentRoute: typeof DatasetsRoute
+    }
   }
 }
+
+interface DatasetsRouteChildren {
+  DatasetsDatasetIdRoute: typeof DatasetsDatasetIdRoute
+}
+
+const DatasetsRouteChildren: DatasetsRouteChildren = {
+  DatasetsDatasetIdRoute: DatasetsDatasetIdRoute,
+}
+
+const DatasetsRouteWithChildren = DatasetsRoute._addFileChildren(
+  DatasetsRouteChildren,
+)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AnalysisRoute: AnalysisRoute,
+  AnalystRoute: AnalystRoute,
   AssistantRoute: AssistantRoute,
   AutomlRoute: AutomlRoute,
-  DatasetsRoute: DatasetsRoute,
+  DatasetsRoute: DatasetsRouteWithChildren,
   ForecastingRoute: ForecastingRoute,
   LoginRoute: LoginRoute,
   PatternsRoute: PatternsRoute,

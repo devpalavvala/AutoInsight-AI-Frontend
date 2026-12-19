@@ -1,4 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { ToolPage } from '@/components/workspace/tool-pages';
-import { pageHead } from '@/components/workspace/navigation';
-export const Route = createFileRoute('/forecasting')({ head: () => pageHead('Forecasting studio', 'Explore forecasting studio using your connected AutoInsight AI datasets.'), component: () => <ToolPage tool="forecasting"/> });
+import { createFileRoute } from "@tanstack/react-router";
+import { pageHead } from "@/components/workspace/navigation";
+import { ForecastStudio } from "@/components/workspace/forecasting/forecast-studio";
+
+export const Route = createFileRoute("/forecasting")({
+  head: () =>
+    pageHead(
+      "Forecasting studio",
+      "Generate time-series forecasts with your AutoInsight AI backend.",
+    ),
+  component: ForecastStudio,
+});
