@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -17,13 +17,13 @@ import {
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { EndpointError, ResultView } from "../analysis/result-view";
 import {
   REPORT_FORMATS,
   downloadReport,
   generateReport,
-  interpretGeneration,
   listReports,
   normalizeReports,
   type GeneratedReport,
@@ -39,6 +39,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -71,12 +72,26 @@ function GeneratePanel({
   const [format, setFormat] = useState<ReportFormat>("pdf");
   const [modelId, setModelId] = useState("");
   const [result, setResult] = useState<GeneratedReport | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const queryClient = useQueryClient();
+
+  // Revoke the previous preview object URL whenever a new report is generated
+  // or the panel unmounts.
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const mutation = useMutation({
     mutationFn: () => generateReport(datasetId, format, modelId || undefined),
-    onSuccess: (payload) => {
-      setResult(interpretGeneration(payload, format));
+    onSuccess: (dl) => {
+      setResult({ kind: "file", blob: dl.blob, filename: dl.filename });
+      setPreviewUrl((old) => {
+        if (old) URL.revokeObjectURL(old);
+        return URL.createObjectURL(dl.blob);
+      });
       // A generated report is persisted — refresh the library list.
       queryClient.invalidateQueries({ queryKey: ["reports", datasetId] });
     },
@@ -137,8 +152,8 @@ function GeneratePanel({
         </button>
         {mutation.isPending && (
           <p className="result-note">
-            <Loader2 size={12} className="spin" /> The Python engine is compiling the report — this
-            runs only when you click, never automatically.
+            <Loader2 size={12} className="spin" /> The engine is compiling the report — this runs
+            only when you click, never automatically.
           </p>
         )}
         {mutation.isError != null && mutation.error != null && (
@@ -160,14 +175,9 @@ function GeneratePanel({
               {(format === "pdf" || format === "html") && (
                 <a
                   className="secondary-button"
-                  href={URL.createObjectURL(result.blob)}
+                  href={previewUrl ?? undefined}
                   target="_blank"
                   rel="noreferrer"
-                  onClick={(e) => {
-                    // Revoke after the new tab has had time to load.
-                    const url = (e.currentTarget as HTMLAnchorElement).href;
-                    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-                  }}
                 >
                   <Eye size={15} /> Preview
                 </a>
@@ -394,12 +404,20 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
           </DialogHeader>
           {preview &&
             (preview.type.includes("pdf") || preview.type.includes("html") ? (
-              <iframe
-                src={preview.url}
-                title={`Preview of ${preview.report.name}`}
-                sandbox=""
-                className="report-preview-frame"
-              />
+              <>
+                <iframe
+                  src={preview.url}
+                  title={`Preview of ${preview.report.name}`}
+                  className="report-preview-frame"
+                />
+                <p className="result-note">
+                  Blank preview?{" "}
+                  <a href={preview.url} target="_blank" rel="noreferrer">
+                    Open report in a new tab
+                  </a>
+                  .
+                </p>
+              </>
             ) : (
               <p className="result-note">
                 This format can't be previewed in the browser — use the download button in the
@@ -416,6 +434,8 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
 
 export function ReportCenter() {
   const backend = useBackend();
+  const queryClient = useQueryClient();
+  useRefreshOnActivate("/reports", ["reports", "automl-models"]);
   const { configured, doc, datasets } = backend;
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [datasetId, setDatasetId] = useState("");
@@ -443,12 +463,10 @@ export function ReportCenter() {
       <PageTitle
         label="MODULE 34 · REPORT CENTER"
         title="Reports"
-        description="Generate, browse and download reports produced by your Python reporting engine."
+        description="Generate, browse and download reports produced by your reporting engine."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -487,7 +505,11 @@ export function ReportCenter() {
         <div className="toolbar-actions">
           <button
             className="secondary-button"
-            onClick={() => backend.refresh()}
+            onClick={() => {
+              backend.refresh();
+              queryClient.invalidateQueries({ queryKey: ["reports"] });
+              queryClient.invalidateQueries({ queryKey: ["automl-models"] });
+            }}
             disabled={!configured}
           >
             <RefreshCw size={15} /> Refresh

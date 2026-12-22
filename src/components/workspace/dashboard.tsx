@@ -1,5 +1,10 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { useQueries } from "@tanstack/react-query";
+import { getApiConfig } from "@/lib/api/client";
+import { formatBytes, formatDate } from "@/lib/api/datasets";
+import { listReports, normalizeReports } from "@/lib/api/reports";
+import { useWorkspaceActivity } from "./use-activity";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -27,6 +32,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+const EMPTY_DATASETS: never[] = [];
 const stats = [
   {
     label: "Total datasets",
@@ -56,6 +62,29 @@ const stats = [
 export function Dashboard() {
   const [upload, setUpload] = useState(false);
   const [period, setPeriod] = useState("30");
+  const signedIn = !!getApiConfig().token;
+  const { datasets, datasetsQuery, modelCount, activity } = useWorkspaceActivity();
+  const storageBytes = datasets.reduce((sum, d) => sum + (d.file_size ?? 0), 0);
+
+  // Reports are listed per dataset on the backend — count them across the
+  // most recent datasets (capped to keep the dashboard light).
+  const reportQueries = useQueries({
+    queries: datasets.slice(0, 12).map((d) => ({
+      queryKey: ["dashboard-reports", d.id],
+      enabled: signedIn && !!d.id,
+      staleTime: 60 * 1000,
+      retry: 0,
+      queryFn: async () => normalizeReports(await listReports(d.id)).length,
+    })),
+  });
+  const reportsPending = reportQueries.some((q) => q.isPending);
+  const reportsFailed = reportQueries.some((q) => q.isError);
+  const reportCount = reportsFailed
+    ? null
+    : reportQueries.reduce((sum, q) => sum + (typeof q.data === "number" ? q.data : 0), 0);
+  const recentDatasets = [...datasets]
+    .sort((a, b) => (Date.parse(b.created_at ?? "") || 0) - (Date.parse(a.created_at ?? "") || 0))
+    .slice(0, 5);
   return (
     <>
       <div className="page-heading">
@@ -68,9 +97,6 @@ export function Dashboard() {
           </h1>
           <p>Everything you need to turn raw data into real understanding.</p>
         </div>
-        <button className="primary-button" onClick={() => setUpload(true)}>
-          <Plus size={17} /> Upload dataset
-        </button>
       </div>
       <section className="welcome-banner">
         <div className="welcome-content">
@@ -129,30 +155,56 @@ export function Dashboard() {
         </div>
       </div>
       <section className="stats-grid" aria-label="Workspace statistics">
-        {stats.map((stat) => (
-          <article className="stat-card" key={stat.label}>
-            <div className="stat-top">
-              <span>{stat.label}</span>
-              <span className={`stat-icon ${stat.className}`}>
-                <stat.icon size={19} />
-              </span>
-            </div>
-            <div className="stat-value">
-              —<span>Awaiting data</span>
-            </div>
-            <div className="stat-bottom">
-              <span className="status-dot neutral" />
-              {stat.caption}
-            </div>
-          </article>
-        ))}
+        {stats.map((stat) => {
+          const value =
+            stat.label === "Total datasets"
+              ? datasetsQuery.isPending
+                ? "…"
+                : String(datasets.length)
+              : stat.label === "Trained models"
+                ? modelCount !== null
+                  ? String(modelCount)
+                  : "—"
+                : stat.label === "Storage used"
+                  ? storageBytes > 0
+                    ? formatBytes(storageBytes)
+                    : "—"
+                  : stat.label === "Generated reports"
+                    ? reportsPending
+                      ? "…"
+                      : reportCount !== null
+                        ? String(reportCount)
+                        : "—"
+                    : "—";
+          return (
+            <article className="stat-card" key={stat.label}>
+              <div className="stat-top">
+                <span>{stat.label}</span>
+                <span className={`stat-icon ${stat.className}`}>
+                  <stat.icon size={19} />
+                </span>
+              </div>
+              <div className="stat-value">
+                {value}
+                <span>{value === "—" ? "Awaiting data" : stat.caption}</span>
+              </div>
+              <div className="stat-bottom">
+                <span className="status-dot neutral" />
+                {stat.caption}
+              </div>
+            </article>
+          );
+        })}
       </section>
       <div className="dashboard-columns">
         <section className="panel dataset-panel">
           <div className="panel-heading">
             <div>
               <h2>
-                Recent datasets <span className="count-badge">0</span>
+                Recent datasets{" "}
+                <span className="count-badge">
+                  {datasetsQuery.isPending ? "…" : datasets.length}
+                </span>
               </h2>
               <p>Your latest uploads, ready for discovery.</p>
             </div>
@@ -160,26 +212,74 @@ export function Dashboard() {
               View all <ArrowUpRight size={15} />
             </Link>
           </div>
-          <div className="table-header">
-            <span>DATASET NAME</span>
-            <span>SIZE</span>
-            <span>STATUS</span>
-            <span>UPLOADED</span>
-          </div>
-          <div className="dataset-empty">
-            <div className="stacked-files" aria-hidden="true">
-              <FileSpreadsheet size={30} />
+          {datasetsQuery.isPending ? (
+            <div className="dataset-empty">
+              <p>Loading datasets…</p>
             </div>
-            <h3>A home for your data</h3>
-            <p>
-              Your datasets will appear here.
-              <br />
-              Add your first one to start exploring.
-            </p>
-            <button className="secondary-button" onClick={() => setUpload(true)}>
-              <Plus size={15} /> Add your first dataset
-            </button>
-          </div>
+          ) : datasetsQuery.isError ? (
+            <div className="dataset-empty">
+              <h3>Couldn’t load datasets</h3>
+              <p>
+                {datasetsQuery.error instanceof Error
+                  ? datasetsQuery.error.message
+                  : "Try refreshing."}
+              </p>
+            </div>
+          ) : recentDatasets.length === 0 ? (
+            <>
+              <div className="table-header">
+                <span>DATASET NAME</span>
+                <span>SIZE</span>
+                <span>STATUS</span>
+                <span>UPLOADED</span>
+              </div>
+              <div className="dataset-empty">
+                <div className="stacked-files" aria-hidden="true">
+                  <FileSpreadsheet size={30} />
+                </div>
+                <h3>A home for your data</h3>
+                <p>
+                  Your datasets will appear here.
+                  <br />
+                  Add your first one to start exploring.
+                </p>
+                <button className="secondary-button" onClick={() => setUpload(true)}>
+                  <Plus size={15} /> Add your first dataset
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="table-header">
+                <span>DATASET NAME</span>
+                <span>SIZE</span>
+                <span>STATUS</span>
+                <span>UPLOADED</span>
+              </div>
+              <div className="result-table-wrap">
+                <table className="result-table">
+                  <tbody>
+                    {recentDatasets.map((d) => (
+                      <tr key={d.id}>
+                        <td>
+                          <Link
+                            to="/datasets/$datasetId"
+                            params={{ datasetId: d.id }}
+                            className="dataset-link"
+                          >
+                            <FileSpreadsheet size={15} /> {d.filename || "Unnamed dataset"}
+                          </Link>
+                        </td>
+                        <td>{formatBytes(d.file_size)}</td>
+                        <td>{d.status || d.file_type || "—"}</td>
+                        <td>{formatDate(d.created_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
           <div className="panel-foot">
             <span>
               <ShieldLabel /> CSV, XLSX and JSON supported
@@ -293,29 +393,61 @@ export function Dashboard() {
             </div>
             <Clock3 size={17} className="muted-text" />
           </div>
-          <div className="activity-empty">
-            <span className="activity-line" />
-            <span className="activity-circle">
-              <Workflow size={19} />
-            </span>
-            <div>
-              <h3>A fresh start</h3>
-              <p>Real activity will appear here once connected.</p>
-              <span>Waiting for your backend</span>
+          {activity.length === 0 ? (
+            <div className="activity-empty">
+              <span className="activity-line" />
+              <span className="activity-circle">
+                <Workflow size={19} />
+              </span>
+              <div>
+                <h3>A fresh start</h3>
+                <p>Uploads and trained models will appear here.</p>
+                <span>Waiting for your first dataset</span>
+              </div>
             </div>
-          </div>
+          ) : (
+            <ul className="activity-list">
+              {activity.map((item) => {
+                const inner = (
+                  <>
+                    <span className="activity-icon">
+                      <item.icon size={15} />
+                    </span>
+                    <span className="activity-text">
+                      <strong>{item.title}</strong>
+                      <span>{item.detail}</span>
+                    </span>
+                    <time>{item.at ? formatDate(item.at) : "—"}</time>
+                  </>
+                );
+                return (
+                  <li key={item.key}>
+                    {item.to ? (
+                      <Link to={item.to} className="activity-item">
+                        {inner}
+                      </Link>
+                    ) : (
+                      <div className="activity-item">{inner}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
       </div>
-      <div className="connection-strip">
-        <span>
-          <span className="status-dot neutral" />
-          <strong>You’re exploring the workspace preview.</strong> Sign in to unlock
-          live analytics.
-        </span>
-        <Link to="/settings">
-          Connection details <ArrowRight size={14} />
-        </Link>
-      </div>
+      {!signedIn && (
+        <div className="connection-strip">
+          <span>
+            <span className="status-dot neutral" />
+            <strong>You’re exploring the workspace preview.</strong> Sign in to unlock live
+            analytics.
+          </span>
+          <Link to="/settings">
+            Connection details <ArrowRight size={14} />
+          </Link>
+        </div>
+      )}
       <UploadDialog open={upload} onOpenChange={setUpload} />
     </>
   );

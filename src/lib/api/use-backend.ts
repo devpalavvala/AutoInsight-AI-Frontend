@@ -8,6 +8,7 @@ import {
   type DatasetOption,
   type EndpointInfo,
 } from "./analysis";
+import { listDatasets } from "./datasets";
 
 export interface BackendState {
   configured: boolean;
@@ -35,7 +36,7 @@ export function useBackend(): BackendState {
 
   const datasetsQuery = useQuery({
     queryKey: ["datasets", listEndpoints.map((e) => e.path).join("|")],
-    enabled: configured && !!doc && listEndpoints.length > 0,
+    enabled: configured && !!doc,
     staleTime: Infinity,
     queryFn: async () => {
       for (const ep of listEndpoints.slice(0, 4)) {
@@ -47,7 +48,16 @@ export function useBackend(): BackendState {
           /* try next candidate */
         }
       }
-      return { datasets: [] as DatasetOption[] };
+      // Fallback: the verified cloud dataset list endpoint with tolerant
+      // response parsing — covers payload shapes OpenAPI sniffing misses.
+      try {
+        const rows = await listDatasets();
+        return {
+          datasets: rows.map((r): DatasetOption => ({ id: r.id, label: r.filename || r.id })),
+        };
+      } catch {
+        return { datasets: [] as DatasetOption[] };
+      }
     },
   });
 

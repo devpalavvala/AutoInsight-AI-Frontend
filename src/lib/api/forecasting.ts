@@ -64,6 +64,9 @@ export interface ForecastData {
   intervalFields: string[];
   model: Record<string, unknown> | null;
   metrics: Record<string, number>;
+  modelComparison: Record<string, unknown>[];
+  failedModels: string[];
+  detectedDateColumns: string[];
   trend: string | null;
   seasonality: unknown;
   raw: unknown;
@@ -74,7 +77,13 @@ function toPoint(item: unknown): SeriesPoint | null {
   if (!obj) return null;
   const date = str(obj["date"] ?? obj["ds"] ?? obj["timestamp"] ?? obj["time"] ?? obj["x"]);
   const value = num(
-    obj["value"] ?? obj["y"] ?? obj["prediction"] ?? obj["forecast"] ?? obj["mean"],
+    obj["value"] ??
+      obj["y"] ??
+      obj["actual"] ??
+      obj["predicted"] ??
+      obj["prediction"] ??
+      obj["forecast"] ??
+      obj["mean"],
   );
   if (!date || value === null) return null;
   const lower = num(obj["lower"] ?? obj["lower_bound"] ?? obj["yhat_lower"] ?? obj["pi_lower"]);
@@ -97,20 +106,22 @@ export function normalizeForecast(payload: unknown): ForecastData {
   const root = asRecord(payload) ?? {};
   const fr = asRecord(root["forecast_results"]) ?? root;
 
-  // History candidates.
+  // History candidates — backend returns historical_data[].actual.
   const historyRaw =
     fr["historical"] ??
     fr["history"] ??
+    fr["historical_data"] ??
     fr["historical_values"] ??
     fr["train"] ??
     fr["actuals"] ??
     findKey(fr, /histor|actual|train|observed/i);
   const history = toSeries(historyRaw);
 
-  // Forecast candidates: prefer forecast_results.* arrays.
+  // Forecast candidates — backend returns forecast_data[].predicted.
   const forecastRaw =
     fr["predictions"] ??
     fr["forecast"] ??
+    fr["forecast_data"] ??
     fr["future"] ??
     fr["yhat"] ??
     fr["forecast_values"] ??
@@ -127,15 +138,48 @@ export function normalizeForecast(payload: unknown): ForecastData {
     }
   }
 
-  const model = asRecord(fr["model"] ?? fr["model_info"] ?? root["model"]);
+  // Model info: backend returns best_model (string) + model_comparison rows.
+  const modelComparison = (Array.isArray(fr["model_comparison"]) ? fr["model_comparison"] : [])
+    .map(asRecord)
+    .filter((r): r is Record<string, unknown> => r !== null);
+  const failedModels = (Array.isArray(fr["failed_models"]) ? fr["failed_models"] : [])
+    .map((f) => (typeof f === "string" ? f : str(asRecord(f)?.["model"])))
+    .filter((f): f is string => typeof f === "string");
+  const detectedDateColumns = (
+    Array.isArray(fr["detected_date_columns"]) ? fr["detected_date_columns"] : []
+  ).filter((c): c is string => typeof c === "string");
+  const model: Record<string, unknown> = {
+    ...(asRecord(fr["model"] ?? fr["model_info"] ?? root["model"]) ?? {}),
+    ...(str(fr["best_model"])
+      ? { best_model: fr["best_model"], selection_metric: fr["selection_metric"] }
+      : {}),
+    ...(str(fr["date_column"]) ? { date_column: fr["date_column"] } : {}),
+    ...(str(fr["target_column"]) ? { target_column: fr["target_column"] } : {}),
+    ...(str(fr["frequency"]) ? { frequency: fr["frequency"] } : {}),
+    ...(str(fr["aggregation"]) ? { aggregation: fr["aggregation"] } : {}),
+  };
+  const hasModelInfo = Object.keys(model).length > 0;
+
   const metricsRaw = asRecord(
-    fr["metrics"] ?? fr["evaluation"] ?? fr["evaluation_metrics"] ?? root["metrics"],
+    fr["metrics"] ??
+      fr["evaluation"] ??
+      fr["evaluation_metrics"] ??
+      fr["summary"] ??
+      root["metrics"],
   );
   const metrics: Record<string, number> = {};
   if (metricsRaw) {
     for (const [k, v] of Object.entries(metricsRaw)) {
       const n = num(v);
       if (n !== null) metrics[k] = n;
+    }
+  }
+  // Best model's own scores (backend sorts model_comparison by MAE ascending).
+  const bestRow = modelComparison[0];
+  if (bestRow) {
+    for (const [k, v] of Object.entries(bestRow)) {
+      const n = num(v);
+      if (n !== null && !(k in metrics)) metrics[k] = n;
     }
   }
   const trend = str(fr["trend"] ?? fr["detected_trend"] ?? root["trend"]);
@@ -145,8 +189,11 @@ export function normalizeForecast(payload: unknown): ForecastData {
     history,
     forecast,
     intervalFields: [...intervalFields],
-    model,
+    model: hasModelInfo ? model : null,
     metrics,
+    modelComparison,
+    failedModels,
+    detectedDateColumns,
     trend,
     seasonality,
     raw: payload,
@@ -158,6 +205,32 @@ export function normalizeForecast(payload: unknown): ForecastData {
 export interface ColumnInfo {
   name: string;
   dtype: string | null;
+}
+
+/** Authoritative column list from a dataset profile payload
+ *  (profile_dataset → column_details: [{name, detected_type, data_type}]). */
+export function extractProfileColumns(payload: unknown): ColumnInfo[] {
+  const seen = new Map<string, string | null>();
+  const collect = (value: unknown, depth: number) => {
+    if (depth > 4 || seen.size >= 200) return;
+    const obj = asRecord(value);
+    if (!obj) return;
+    for (const [k, val] of Object.entries(obj)) {
+      if (/column_?details|columns|fields|schema/i.test(k) && Array.isArray(val)) {
+        for (const item of val) {
+          const rec = asRecord(item);
+          if (!rec) continue;
+          const name = rec["name"] ?? rec["column"] ?? rec["column_name"];
+          if (typeof name !== "string" || !name || seen.has(name)) continue;
+          const dtype = rec["detected_type"] ?? rec["dtype"] ?? rec["data_type"] ?? rec["type"];
+          seen.set(name, typeof dtype === "string" ? dtype : null);
+        }
+      }
+      collect(val, depth + 1);
+    }
+  };
+  collect(payload, 0);
+  return [...seen.entries()].map(([name, dtype]) => ({ name, dtype }));
 }
 
 export function extractColumnInfo(payload: unknown): ColumnInfo[] {

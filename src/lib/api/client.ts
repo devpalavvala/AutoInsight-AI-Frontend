@@ -7,6 +7,7 @@
 // Only the bearer token is stored client-side (localStorage).
 
 const TOKEN_KEY = "autointel.apiToken";
+const REFRESH_KEY = "autointel.refreshToken";
 const LEGACY_BASE_URL_KEY = "autointel.apiBaseUrl";
 
 export interface ApiConfig {
@@ -29,14 +30,30 @@ export function isApiConfigured(): boolean {
   return true;
 }
 
+const AUTH_EVENT = "autointell:auth-changed";
+
 export function setApiConfig(token: string): void {
   if (token.trim()) localStorage.setItem(TOKEN_KEY, token.trim());
   else localStorage.removeItem(TOKEN_KEY);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(AUTH_EVENT));
+}
+
+export function setAuthTokens(accessToken: string, refreshToken?: string | null): void {
+  setApiConfig(accessToken);
+  if (refreshToken) localStorage.setItem(REFRESH_KEY, refreshToken);
+}
+
+export function getRefreshToken(): string | null {
+  return (
+    (typeof localStorage !== "undefined" ? localStorage.getItem(REFRESH_KEY)?.trim() : "") || null
+  );
 }
 
 export function clearApiConfig(): void {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
   localStorage.removeItem(LEGACY_BASE_URL_KEY);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(AUTH_EVENT));
 }
 
 export class ApiError extends Error {
@@ -66,8 +83,57 @@ function errorDetail(response: Response, body: unknown): string {
   return response.statusText || "Request failed";
 }
 
+let refreshPromise: Promise<boolean> | null = null;
+
+/** Exchange the stored refresh token for a new access token. */
+function refreshSession(): Promise<boolean> {
+  refreshPromise ??= (async () => {
+    const refreshToken = getRefreshToken();
+    if (!refreshToken) return false;
+    try {
+      const response = await fetch("/api/v1/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!response.ok) {
+        clearApiConfig();
+        return false;
+      }
+      const body = (await response.json()) as Record<string, unknown>;
+      const nested =
+        body["data"] && typeof body["data"] === "object"
+          ? (body["data"] as Record<string, unknown>)
+          : null;
+      const token =
+        body["access_token"] ??
+        body["accessToken"] ??
+        body["token"] ??
+        nested?.["access_token"] ??
+        nested?.["token"];
+      if (typeof token !== "string" || !token) return false;
+      const nextRefresh =
+        (typeof body["refresh_token"] === "string" && body["refresh_token"]) ||
+        (typeof body["refreshToken"] === "string" && body["refreshToken"]) ||
+        refreshToken;
+      setAuthTokens(token, nextRefresh);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
 export async function apiFetch<T = unknown>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...init, headers: authHeaders(init) });
+  const doFetch = () => fetch(path, { ...init, headers: authHeaders(init) });
+  let response = await doFetch();
+  // Access tokens expire — silently refresh once and retry on 401.
+  if (response.status === 401 && getRefreshToken() && (await refreshSession())) {
+    response = await doFetch();
+  }
   if (!response.ok) {
     let body: unknown = null;
     try {
@@ -82,7 +148,11 @@ export async function apiFetch<T = unknown>(path: string, init?: RequestInit): P
 }
 
 export async function apiFetchBlob(path: string): Promise<{ blob: Blob; headers: Headers }> {
-  const response = await fetch(path, { headers: authHeaders() });
+  const doFetch = () => fetch(path, { headers: authHeaders() });
+  let response = await doFetch();
+  if (response.status === 401 && getRefreshToken() && (await refreshSession())) {
+    response = await doFetch();
+  }
   if (!response.ok) {
     let body: unknown = null;
     try {

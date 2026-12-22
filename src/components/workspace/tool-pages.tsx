@@ -1,16 +1,17 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   BrainCircuit,
   ChartColumnIncreasing,
   ChartNoAxesCombined,
-  Check,
   CloudUpload,
   Database,
   FileText,
   Info,
   LockKeyhole,
+  LogOut,
   PlugZap,
   Search,
   Send,
@@ -27,7 +28,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { UploadDialog } from "./upload-dialog";
-import { getApiConfig } from "@/lib/api/client";
+import { clearApiConfig, getApiConfig } from "@/lib/api/client";
+import { useCurrentUser, userLabel } from "@/lib/api/auth";
+import { useSignedIn } from "./auth-button";
 export function PageTitle({
   label,
   title,
@@ -42,7 +45,7 @@ export function PageTitle({
   return (
     <div className="page-heading">
       <div>
-        <div className="eyebrow">{label}</div>
+        {!/^MODULE\b/i.test(label) && <div className="eyebrow">{label}</div>}
         <h1>
           {title}
           <span className="heading-dot">.</span>
@@ -315,6 +318,16 @@ export function AssistantPage() {
   );
 }
 export function SettingsPage() {
+  const signedIn = useSignedIn();
+  const { data: me } = useCurrentUser();
+  const user = userLabel(me);
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const signOut = () => {
+    clearApiConfig();
+    queryClient.clear();
+    navigate({ to: "/login" });
+  };
   return (
     <>
       <PageTitle
@@ -325,56 +338,43 @@ export function SettingsPage() {
       <div className="settings-grid">
         <section className="panel settings-card">
           <h2>
-            <PlugZap size={19} /> Account connection
+            <Settings2 size={19} /> Account
           </h2>
-          <p>
-            AutoInsight AI connects to your analytics service through a secure server-side
-            connection. Sign in to enable live datasets and analytics.
-          </p>
-          <div className="settings-status">
-            <span className={`status-dot ${getApiConfig().token ? "" : "neutral"}`} />{" "}
-            {getApiConfig().token ? "Signed in" : "Not signed in"}
-          </div>
-          <Link to={getApiConfig().token ? "/" : "/login"} className="secondary-button">
-            {getApiConfig().token ? "Open workspace" : "Sign in"} <ArrowRight size={15} />
-          </Link>
-        </section>
-        <div>
-          <section className="panel settings-card">
-            <h2>
-              <Settings2 size={19} /> Profile & account
-            </h2>
-            <p>Your profile and preferences will use your existing backend.</p>
-            <div className="profile-preview">
-              <span className="user-avatar">W</span>
-              <div>
-                <strong>Workspace visitor</strong>
-                <span>Not signed in</span>
-              </div>
+          <div className="profile-preview">
+            <span className="user-avatar">
+              {(user?.name || "W").trim().charAt(0).toUpperCase()}
+            </span>
+            <div>
+              <strong>{user?.name || "Workspace visitor"}</strong>
+              <span>{user?.email || "Not signed in"}</span>
             </div>
+          </div>
+          <dl className="account-details">
+            {user?.fullName ? (
+              <div>
+                <dt>Full name</dt>
+                <dd>{user.fullName}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>Email</dt>
+              <dd>{user?.email || "—"}</dd>
+            </div>
+          </dl>
+          <div className="settings-status">
+            <span className={`status-dot ${signedIn ? "" : "neutral"}`} />{" "}
+            {signedIn ? "Signed in" : "Not signed in"}
+          </div>
+          {signedIn ? (
+            <button className="secondary-button" onClick={signOut}>
+              <LogOut size={15} /> Sign out
+            </button>
+          ) : (
             <Link to="/login" className="secondary-button">
               Sign in to your account <ArrowRight size={15} />
             </Link>
-          </section>
-          <section className="panel settings-card security-card">
-            <h2>
-              <LockKeyhole size={19} /> Secure by design
-            </h2>
-            <p>
-              Private provider keys stay out of the frontend. Account access and authenticated
-              operations will use your existing API.
-            </p>
-            <div className="security-feature">
-              <Check size={15} /> No fabricated analytics
-            </div>
-            <div className="security-feature">
-              <Check size={15} /> No replacement backend
-            </div>
-            <div className="security-feature">
-              <Check size={15} /> No files sent in preview
-            </div>
-          </section>
-        </div>
+          )}
+        </section>
       </div>
     </>
   );

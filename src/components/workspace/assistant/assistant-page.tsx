@@ -22,6 +22,7 @@ import {
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { EndpointError } from "../analysis/result-view";
 import {
@@ -44,6 +45,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -282,7 +284,7 @@ function Chat({ datasetId }: { datasetId: string }) {
   const send = (question: string) => {
     const q = question.trim();
     if (!q || ask.isPending) return;
-    const k = Math.min(20, Math.max(1, parseInt(topK, 10) || 5));
+    const k = Math.min(10, Math.max(1, parseInt(topK, 10) || 5));
     setMessages((m) => [
       ...m,
       {
@@ -442,7 +444,7 @@ function Chat({ datasetId }: { datasetId: string }) {
             id="topk"
             type="number"
             min={1}
-            max={20}
+            max={10}
             value={topK}
             onChange={(e) => setTopK(e.target.value)}
             aria-label="Number of evidence chunks"
@@ -453,6 +455,7 @@ function Chat({ datasetId }: { datasetId: string }) {
           placeholder="Ask a question about this dataset…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          maxLength={2000}
           aria-label="Question"
         />
         <button
@@ -472,6 +475,8 @@ function Chat({ datasetId }: { datasetId: string }) {
 
 export function AssistantPage() {
   const backend = useBackend();
+  const queryClient = useQueryClient();
+  useRefreshOnActivate("/assistant", ["rag-status"]);
   const { configured, datasets } = backend;
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [datasetId, setDatasetId] = useState("");
@@ -485,9 +490,7 @@ export function AssistantPage() {
         description="Ask questions grounded in your dataset's vector index. Answer generation activates once the AI agent integration is configured."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -528,7 +531,10 @@ export function AssistantPage() {
         <div className="toolbar-actions">
           <button
             className="secondary-button"
-            onClick={() => backend.refresh()}
+            onClick={() => {
+              backend.refresh();
+              queryClient.invalidateQueries({ queryKey: ["rag-status"] });
+            }}
             disabled={!configured}
           >
             <RefreshCw size={15} /> Refresh

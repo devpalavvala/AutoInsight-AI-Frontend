@@ -39,13 +39,33 @@ export function reportDownloadPath(datasetId: string, reportId: string): string 
   return `${BASE}/${encodeURIComponent(datasetId)}/reports/${encodeURIComponent(reportId)}`;
 }
 
-/** Generation is a GET that creates+saves a report — call only on explicit action. */
+/** Generation is a GET that creates+saves a report AND returns the file
+ *  bytes (PDF/Excel/HTML) — fetch as a blob, never as JSON. */
+function withType(blob: Blob, contentType: string): Blob {
+  // response.blob() may lack a type if the header was stripped — force it so
+  // browsers render (not download) blob URLs in preview.
+  return blob.type || !contentType ? blob : new Blob([blob], { type: contentType });
+}
+
+function filenameFromDisposition(disposition: string, fallback: string): string {
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  return (star ? decodeURIComponent(star[1] ?? "") : null) ?? plain?.[1] ?? fallback;
+}
+
 export async function generateReport(
   datasetId: string,
   format: ReportFormat,
   modelId?: string,
-): Promise<unknown> {
-  return apiFetch(reportGeneratePath(datasetId, format, modelId));
+): Promise<DownloadedReport> {
+  const { blob, headers } = await apiFetchBlob(reportGeneratePath(datasetId, format, modelId));
+  const contentType = blob.type || headers.get("content-type") || "";
+  const ext = REPORT_FORMATS.find((f) => f.value === format)?.ext ?? format;
+  return {
+    blob: withType(blob, contentType),
+    filename: filenameFromDisposition(headers.get("content-disposition") ?? "", `report.${ext}`),
+    contentType,
+  };
 }
 
 export async function listReports(datasetId: string): Promise<unknown> {
@@ -63,12 +83,15 @@ export async function downloadReport(
   reportId: string,
 ): Promise<DownloadedReport> {
   const { blob, headers } = await apiFetchBlob(reportDownloadPath(datasetId, reportId));
-  const disposition = headers.get("content-disposition") ?? "";
-  const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-  const plain = /filename="?([^";]+)"?/i.exec(disposition);
-  const filename =
-    (star ? decodeURIComponent(star[1] ?? "") : null) ?? plain?.[1] ?? `report-${reportId}`;
-  return { blob, filename, contentType: blob.type || headers.get("content-type") || "" };
+  const contentType = blob.type || headers.get("content-type") || "";
+  return {
+    blob: withType(blob, contentType),
+    filename: filenameFromDisposition(
+      headers.get("content-disposition") ?? "",
+      `report-${reportId}`,
+    ),
+    contentType,
+  };
 }
 
 /* ---------- normalization ---------- */
@@ -114,8 +137,13 @@ export function normalizeReports(payload: unknown): SavedReport[] {
       return {
         id,
         name:
-          str(obj["name"] ?? obj["filename"] ?? obj["file_name"] ?? obj["title"]) ??
-          `Report ${id.slice(0, 8)}`,
+          str(
+            obj["name"] ??
+              obj["report_name"] ??
+              obj["filename"] ??
+              obj["file_name"] ??
+              obj["title"],
+          ) ?? `Report ${id.slice(0, 8)}`,
         format: str(obj["format"] ?? obj["report_format"] ?? obj["type"]),
         createdAt: str(obj["created_at"] ?? obj["generated_at"] ?? obj["date"] ?? obj["timestamp"]),
         size: num(obj["size"] ?? obj["size_bytes"] ?? obj["bytes"]),

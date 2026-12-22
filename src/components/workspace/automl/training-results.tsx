@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AlertTriangle, Crown, Info } from "lucide-react";
 import type { TrainingResult, CandidateModel } from "@/lib/api/automl";
+import { metricLabel } from "@/lib/utils";
 
 /* ---------- helpers ---------- */
 
@@ -401,11 +402,14 @@ export function TrainingResults({ result }: { result: TrainingResult }) {
           <span>
             Selected model: <strong>{result.selectedModel}</strong>
           </span>
-          {result.taskType && <span className="method-badge">{result.taskType}</span>}
+          {result.taskType && (
+            <span className="method-badge">
+              {result.taskType.charAt(0).toUpperCase() + result.taskType.slice(1)}
+            </span>
+          )}
           {sel && (
             <span className="viz-source">
-              selection metric: {sel.key} (
-              {sel.direction === "higher" ? "higher is better" : "lower is better"})
+              Selection metric: {metricLabel(sel.key)} ({sel.direction} is better)
             </span>
           )}
         </div>
@@ -507,7 +511,7 @@ export function TrainingResults({ result }: { result: TrainingResult }) {
               <AlertTriangle size={22} />
               <p>
                 The backend did not return feature or permutation importance for this run.
-                SHAP-style explanations are only shown when the Python engine provides them.
+                SHAP-style explanations are only shown when the engine provides them.
               </p>
             </div>
           )}

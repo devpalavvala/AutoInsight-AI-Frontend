@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight, BrainCircuit, Loader2, LockKeyhole, Sparkles } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { setApiConfig } from "@/lib/api/client";
+import { setAuthTokens } from "@/lib/api/client";
 import { login, register } from "@/lib/api/auth";
 
 export function AuthPage({ register: isRegister = false }: { register?: boolean }) {
@@ -21,20 +21,20 @@ export function AuthPage({ register: isRegister = false }: { register?: boolean 
     setBusy(true);
     try {
       if (isRegister) {
-        const { token, needsVerification } = await register(
+        const { token, refreshToken, needsVerification } = await register(
           displayName.trim(),
           email.trim(),
           password,
         );
         if (token) {
-          setApiConfig(token);
+          setAuthTokens(token, refreshToken);
           navigate({ to: "/" });
         } else {
           setNotice("Account created. Check your email for a verification link, then sign in.");
         }
       } else {
-        const token = await login(email.trim(), password);
-        setApiConfig(token);
+        const { accessToken, refreshToken } = await login(email.trim(), password);
+        setAuthTokens(accessToken, refreshToken);
         navigate({ to: "/" });
       }
     } catch (err) {

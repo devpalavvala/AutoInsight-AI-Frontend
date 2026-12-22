@@ -61,11 +61,14 @@ function describeOp(op: Record<string, unknown>): { summary: string; tags: strin
   return { summary, tags };
 }
 
-/** All dataset-scoped operations in the schema, with the id substituted. */
+/** All dataset-scoped *analysis* operations in the schema, with the id substituted.
+ * Restricted to the analysis service so chat/RAG/cloud-management operations
+ * (which live under other routers) are not counted or offered here. */
 export function datasetEndpoints(doc: OpenApiDoc, datasetId: string): EndpointInfo[] {
   const out: EndpointInfo[] = [];
   for (const { path, method, op } of collectOperations(doc)) {
     if (!/dataset/i.test(path)) continue;
+    if (!/\/analysis\//.test(path)) continue;
     const param = datasetParamName(path);
     if (!param) continue;
     // Skip operations with other required path params we cannot satisfy.
@@ -97,36 +100,29 @@ export const ANALYSIS_TABS: { id: AnalysisTab; label: string }[] = [
   { id: "insights", label: "Intelligent Insights" },
 ];
 
-// Keyword groups used only to *rank* schema endpoints for each tab.
-// Ranking never fabricates an endpoint — unmatched tabs simply show no results.
-const TAB_PATTERNS: Record<AnalysisTab, RegExp> = {
-  overview: /overview|profile|inspect|metadata|dimension|quality|info|shape|missing|duplicate/i,
+// Each tab maps to its own backend operation(s). Endpoints belonging to other
+// modules (AutoML, forecasting, features, reports, RAG, chat) match nothing
+// here and are handled by their dedicated pages instead.
+const TAB_MATCH: Record<AnalysisTab, RegExp> = {
+  overview: /profile|dashboard|metadata|quality|shape|dimension|overview/i,
   cleaning: /clean|missing|imput|duplicate|preprocess|fill|null/i,
-  eda: /eda|explor|describe|distribut|skew|kurtosis|unique|categor|summar|statistic/i,
-  stats: /correl|pearson|spearman|hypothes|significan|confidence|statistic|relation/i,
-  patterns: /outlier|anomal|pattern|relationship|detect/i,
+  eda: /\/eda|explor|describe|distribut|skew|kurtosis/i,
+  stats: /statistic|correl|pearson|spearman|hypothes|significan|confidence|relation/i,
+  patterns: /pattern|outlier|anomal|relationship|detect/i,
   insights: /insight|finding|recommend|key.?finding|conclusion|interpret/i,
 };
-
-const OVERVIEW_EXCLUDE = /correl|outlier|anomal|insight|clean|hypothes/i;
 
 export function endpointsForTab(
   endpoints: EndpointInfo[],
   tab: AnalysisTab,
   limit = 6,
 ): EndpointInfo[] {
-  const scored = endpoints
-    .map((ep) => {
-      const haystack = `${ep.path} ${ep.summary} ${ep.tags.join(" ")}`;
-      let score = TAB_PATTERNS[tab].test(haystack) ? 2 : 0;
-      if (tab === "overview" && OVERVIEW_EXCLUDE.test(haystack)) score -= 2;
-      return { ep, score };
-    })
-    .filter((s) => s.score > 0 || (tab === "overview" && s.ep.method === "GET"))
-    .sort((a, b) => b.score - a.score);
+  const re = TAB_MATCH[tab];
   const seen = new Set<string>();
   const picked: EndpointInfo[] = [];
-  for (const { ep } of scored) {
+  for (const ep of endpoints) {
+    const haystack = `${ep.path} ${ep.summary} ${ep.tags.join(" ")}`;
+    if (!re.test(haystack)) continue;
     const key = `${ep.method} ${ep.path}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -168,11 +164,7 @@ export async function runEndpoint(ep: EndpointInfo): Promise<unknown> {
   if (ep.method === "POST" && !ep.hasRequestBody) {
     return apiFetch(ep.concretePath, { method: "POST" });
   }
-  throw new Error(
-    ep.hasRequestBody
-      ? `Operation ${ep.method} ${ep.path} requires a request body and is not run automatically.`
-      : `Operation ${ep.method} ${ep.path} is not supported for automated runs.`,
-  );
+  throw new Error("This operation requires input and is not run automatically.");
 }
 
 /* ---------- dataset list payload extraction ---------- */

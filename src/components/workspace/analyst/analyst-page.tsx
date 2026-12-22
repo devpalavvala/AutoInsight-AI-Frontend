@@ -22,6 +22,7 @@ import {
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -48,6 +49,7 @@ import {
   type HistoryTurn,
 } from "@/lib/api/chat";
 import { renderMarkdown } from "@/lib/markdown";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 
 /* ---------- message model ---------- */
 
@@ -240,6 +242,7 @@ export function AnalystPage() {
   const backend = useBackend();
   const { configured, datasets } = backend;
   const queryClient = useQueryClient();
+  useRefreshOnActivate("/analyst", ["chat-sessions"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [datasetId, setDatasetId] = useState("");
   const selectedDataset = datasetId || datasets[0]?.id || "";
@@ -286,7 +289,9 @@ export function AnalystPage() {
       await loadHistory(s.id);
     } catch (e) {
       setHistoryError(e instanceof Error ? e.message : "Unable to load conversation.");
+      setSessionId(null);
       setMessages([]);
+      setNextBeforeId(null);
     } finally {
       setLoadingHistory(false);
     }
@@ -313,13 +318,22 @@ export function AnalystPage() {
       void vars;
     },
     onError: (error, vars) => {
+      const message = error instanceof Error ? error.message : "Request failed.";
+      // A stale/deleted session id 404s — retry once as a fresh conversation
+      // instead of leaving every subsequent message broken.
+      if (vars.sid && /session not found/i.test(message)) {
+        setSessionId(null);
+        setNextBeforeId(null);
+        askMutation.mutate({ question: vars.question, sid: null, k: vars.k });
+        return;
+      }
       // Surface the failure without resending the question.
       setMessages((m) => [
         ...m,
         {
           id: `err-${++msgId.current}`,
           role: "assistant",
-          text: `⚠️ ${error instanceof Error ? error.message : "Request failed."} Your question was not resent — you can try again.`,
+          text: `⚠️ ${message} Your question was not resent — you can try again.`,
         },
       ]);
       void vars;
@@ -359,9 +373,7 @@ export function AnalystPage() {
         description="Conversational analysis grounded in your dataset — powered by your FastAPI backend."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -400,7 +412,10 @@ export function AnalystPage() {
         <div className="toolbar-actions">
           <button
             className="secondary-button"
-            onClick={() => backend.refresh()}
+            onClick={() => {
+              backend.refresh();
+              queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+            }}
             disabled={!configured}
           >
             <RefreshCw size={15} /> Refresh

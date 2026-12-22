@@ -18,7 +18,9 @@ import {
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
+import { FilePreview } from "./file-preview";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -35,12 +37,14 @@ import {
   uploadDataset,
   validateDatasetFile,
 } from "@/lib/api/datasets";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 
 export function DatasetsPage() {
   const backend = useBackend();
   const { configured } = backend;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  useRefreshOnActivate("/datasets", ["dataset-library"]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [file, setFile] = useState<File | null>(null);
@@ -105,9 +109,7 @@ export function DatasetsPage() {
           >
             <RefreshCw size={16} className={listQuery.isFetching ? "spin" : ""} /> Refresh
           </button>
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -195,6 +197,7 @@ export function DatasetsPage() {
               </button>
             </div>
           )}
+          {file && <FilePreview file={file} />}
           {uploadMutation.isPending && (
             <p className="result-note" role="status">
               <RefreshCw size={12} className="spin" /> Uploading and validating the dataset. Please

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -10,9 +10,12 @@ import {
   Image as ImageIcon,
   Info,
   Loader2,
+  Maximize2,
+  Minimize2,
   Play,
   PlugZap,
   RefreshCw,
+  X,
 } from "lucide-react";
 import { apiFetch, getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
@@ -30,7 +33,9 @@ import {
   type VizItem,
 } from "@/lib/api/visualizations";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 import { EndpointError, ResultView } from "../analysis/result-view";
 import {
   Select,
@@ -39,14 +44,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-
 /* ---------- categories ---------- */
 
 type Category =
@@ -71,6 +68,23 @@ const CATEGORY_ORDER: Category[] = [
   "other",
 ];
 
+const TYPE_ACRONYMS: Record<string, string> = {
+  eda: "EDA",
+  api: "API",
+  ai: "AI",
+  ui: "UI",
+  kpi: "KPI",
+  csv: "CSV",
+  json: "JSON",
+};
+
+function typeLabel(t: string): string {
+  const key = t.toLowerCase();
+  if (TYPE_ACRONYMS[key]) return TYPE_ACRONYMS[key] as string;
+  const s = t.replace(/[_-]+/g, " ").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : t;
+}
+
 function categoryOf(item: VizItem): Exclude<Category, "all"> {
   if (item.source !== "visualizations") return "analytics";
   const t = item.type;
@@ -90,6 +104,13 @@ function downloadDataUrl(url: string, filename: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+function downloadJson(data: unknown, filename: string) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  downloadDataUrl(url, `${filename}.json`);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 function downloadChartPng(container: HTMLElement | null, filename: string) {
@@ -134,7 +155,7 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
         <div className="viz-card-title">
           <h3>{item.title}</h3>
           <div className="viz-badges">
-            <span className="method-badge">{item.type}</span>
+            <span className="method-badge">{typeLabel(item.type)}</span>
             <span className="viz-source">{VIZ_ENDPOINT_LABELS[item.source]}</span>
           </div>
         </div>
@@ -185,6 +206,7 @@ export function VisualizationStudio() {
   const backend = useBackend();
   const { configured, doc, datasets } = backend;
   const queryClient = useQueryClient();
+  useRefreshOnActivate("/visualizations", ["viz"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [datasetId, setDatasetId] = useState("");
   const [runDataset, setRunDataset] = useState<string | null>(null);
@@ -192,6 +214,8 @@ export function VisualizationStudio() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [params, setParams] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState<VizItem | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const modalBodyRef = useRef<HTMLDivElement>(null);
 
   const selectedDataset = datasetId || datasets[0]?.id || "";
   const runActive = runDataset === selectedDataset && !!selectedDataset;
@@ -266,29 +290,52 @@ export function VisualizationStudio() {
 
   const allItems = useMemo(() => [...vizItems, ...auxItems], [vizItems, auxItems]);
 
+  // Parameter/dataset changes create new query keys, so results briefly
+  // disappear while refetching. Keep the last rendered items on screen
+  // during that window instead of collapsing to the loading empty state.
+  const [lastItems, setLastItems] = useState<VizItem[]>([]);
+  useEffect(() => {
+    if (allItems.length > 0) setLastItems(allItems);
+  }, [allItems]);
+
+  const busy = queries.some((q) => q.isFetching);
+  const anySuccess = queries.some((q) => q.isSuccess);
+  // While a parameter change refetches, merge last-known charts with fresh
+  // data so cards don't disappear; once settled, show only fresh results.
+  const displayItems = useMemo(() => {
+    if (!busy || lastItems.length === 0) return allItems;
+    const key = (i: VizItem) => `${i.source}-${i.id}`;
+    const fresh = new Map(allItems.map((i) => [key(i), i]));
+    const lastKeys = new Set(lastItems.map(key));
+    const merged = lastItems.map((i) => fresh.get(key(i)) ?? i);
+    for (const i of allItems) if (!lastKeys.has(key(i))) merged.push(i);
+    return merged;
+  }, [allItems, lastItems, busy]);
+
   const columns = useMemo(() => {
     const eda = byKey.eda?.data;
     return eda ? extractColumns(eda) : [];
   }, [byKey]);
 
   const presentTypes = useMemo(() => {
-    const set = new Set(allItems.map((i) => i.type));
+    const set = new Set(displayItems.map((i) => i.type));
     return [...set].sort();
-  }, [allItems]);
+  }, [displayItems]);
 
   const presentCategories = useMemo(
-    () => CATEGORY_ORDER.filter((c) => c === "all" || allItems.some((i) => categoryOf(i) === c)),
-    [allItems],
+    () =>
+      CATEGORY_ORDER.filter((c) => c === "all" || displayItems.some((i) => categoryOf(i) === c)),
+    [displayItems],
   );
 
   const visibleItems = useMemo(
     () =>
-      allItems.filter((i) => {
+      displayItems.filter((i) => {
         if (category !== "all" && categoryOf(i) !== category) return false;
         if (typeFilter !== "all" && i.type !== typeFilter) return false;
         return true;
       }),
-    [allItems, category, typeFilter],
+    [displayItems, category, typeFilter],
   );
 
   const errors = (Object.keys(VIZ_ENDPOINTS) as VizEndpointKey[])
@@ -306,9 +353,6 @@ export function VisualizationStudio() {
     queryClient.invalidateQueries({ queryKey: ["viz"] });
   };
 
-  const busy = queries.some((q) => q.isFetching);
-  const anySuccess = queries.some((q) => q.isSuccess);
-
   return (
     <>
       <PageTitle
@@ -317,17 +361,7 @@ export function VisualizationStudio() {
         description="Generate and explore interactive charts from your connected dataset using your existing analytics engine."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
-          <button
-            className="primary-button"
-            onClick={runAnalysis}
-            disabled={!selectedDataset || busy}
-          >
-            {busy ? <Loader2 size={16} className="spin" /> : <Play size={16} />}
-            {runActive ? "Regenerate" : "Generate visualizations"}
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -335,8 +369,7 @@ export function VisualizationStudio() {
         <div className="connection-strip">
           <span>
             <PlugZap size={17} />
-            <strong>Not signed in.</strong> Sign in to generate charts
-            from real data.
+            <strong>Not signed in.</strong> Sign in to generate charts from real data.
           </span>
           <button className="secondary-button" onClick={() => setConnectOpen(true)}>
             Sign in <ArrowRight size={15} />
@@ -447,7 +480,7 @@ export function VisualizationStudio() {
                 <SelectItem value="all">All types</SelectItem>
                 {presentTypes.map((t) => (
                   <SelectItem key={t} value={t}>
-                    {t}
+                    {typeLabel(t)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -502,7 +535,7 @@ export function VisualizationStudio() {
               </button>
             }
           />
-        ) : busy && !anySuccess ? (
+        ) : busy && !anySuccess && displayItems.length === 0 ? (
           <EmptyState
             icon={<Loader2 size={30} className="spin" />}
             title="Generating visualizations…"
@@ -515,17 +548,24 @@ export function VisualizationStudio() {
             body={
               errors.length
                 ? "Every supported endpoint returned an error — see details below."
-                : allItems.length
+                : displayItems.length
                   ? "No items match the selected category or chart type."
                   : "The backend completed without returning visualizations or analytics payloads for this dataset."
             }
           />
         ) : (
-          <div className="viz-grid">
-            {visibleItems.map((item) => (
-              <VizCard key={`${item.source}-${item.id}`} item={item} onExpand={setExpanded} />
-            ))}
-          </div>
+          <>
+            {busy && displayItems.length > 0 && (
+              <p className="result-note">
+                <Loader2 size={12} className="spin" /> Updating charts with the new parameters…
+              </p>
+            )}
+            <div className="viz-grid">
+              {visibleItems.map((item) => (
+                <VizCard key={`${item.source}-${item.id}`} item={item} onExpand={setExpanded} />
+              ))}
+            </div>
+          </>
         )}
       </div>
 
@@ -552,16 +592,49 @@ export function VisualizationStudio() {
         </span>
       </div>
 
-      <Dialog open={!!expanded} onOpenChange={(o) => !o && setExpanded(null)}>
-        <DialogContent className="viz-expanded-dialog">
-          <DialogHeader>
-            <DialogTitle>{expanded?.title}</DialogTitle>
-            <DialogDescription>
-              {expanded ? `${VIZ_ENDPOINT_LABELS[expanded.source]} · ${expanded.type}` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          {expanded && (
-            <div className="viz-expanded-body">
+      {expanded && (
+        <div
+          className="viz-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={expanded.title}
+          onClick={() => {
+            setExpanded(null);
+            setFullscreen(false);
+          }}
+        >
+          <div
+            className={`viz-modal ${fullscreen ? "is-fullscreen" : ""}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="viz-modal-head">
+              <div>
+                <h3>{expanded.title}</h3>
+                <p>
+                  {VIZ_ENDPOINT_LABELS[expanded.source]} · {typeLabel(expanded.type)}
+                </p>
+              </div>
+              <div className="viz-dialog-actions">
+                <button
+                  className="icon-button"
+                  aria-label={fullscreen ? "Exit full screen" : "Full screen"}
+                  onClick={() => setFullscreen((f) => !f)}
+                >
+                  {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label="Close"
+                  onClick={() => {
+                    setExpanded(null);
+                    setFullscreen(false);
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="viz-expanded-body" ref={modalBodyRef}>
               {expanded.image ? (
                 <img src={expanded.image} alt={expanded.title} />
               ) : expanded.data !== null && expanded.data !== undefined ? (
@@ -572,22 +645,24 @@ export function VisualizationStudio() {
               <button
                 className="secondary-button"
                 onClick={() => {
-                  const filename = `${expanded.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "chart"}`;
-                  if (expanded.image) downloadDataUrl(expanded.image, filename);
+                  const filename =
+                    expanded.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "chart";
+                  if (expanded.image) {
+                    downloadDataUrl(expanded.image, filename);
+                  } else if (modalBodyRef.current?.querySelector("svg")) {
+                    downloadChartPng(modalBodyRef.current, filename);
+                  } else if (expanded.data !== null && expanded.data !== undefined) {
+                    downloadJson(expanded.data, filename);
+                  }
                 }}
-                disabled={!expanded.image}
+                disabled={!expanded.image && expanded.data == null}
               >
-                <Download size={15} /> Download image
+                <Download size={15} /> Download
               </button>
-              {!expanded.image && (
-                <p className="result-note">
-                  PNG export is available from the chart card's download button.
-                </p>
-              )}
             </div>
-          )}
-        </DialogContent>
-      </Dialog>
+          </div>
+        </div>
+      )}
 
       <ConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
     </>

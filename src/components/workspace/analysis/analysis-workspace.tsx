@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/select";
 import { PageTitle } from "../tool-pages";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import {
@@ -30,8 +31,59 @@ import {
   type EndpointInfo,
 } from "@/lib/api/analysis";
 import { EndpointError, ResultView } from "./result-view";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 
 /* ---------- per-endpoint result card ---------- */
+
+const SEGMENT_LABELS: Record<string, string> = {
+  profile: "Dataset profile",
+  overview: "Dataset overview",
+  dashboard: "Dataset overview",
+  metadata: "Dataset metadata",
+  clean: "Data cleaning",
+  cleaning: "Data cleaning",
+  preprocess: "Data preprocessing",
+  eda: "Exploratory analysis",
+  exploratory: "Exploratory analysis",
+  describe: "Data description",
+  distribution: "Distribution analysis",
+  statistics: "Statistical analysis",
+  stats: "Statistical analysis",
+  correlation: "Correlation analysis",
+  pearson: "Pearson correlation",
+  spearman: "Spearman correlation",
+  hypothesis: "Hypothesis testing",
+  patterns: "Pattern detection",
+  pattern: "Pattern detection",
+  outlier: "Outlier analysis",
+  anomalies: "Anomaly detection",
+  anomaly: "Anomaly detection",
+  relationship: "Feature relationships",
+  insights: "Insights",
+  insight: "Insights",
+  quality: "Data quality",
+  forecast: "Forecasting",
+  visualize: "Visualization",
+  visualizations: "Visualization",
+  report: "Report",
+  automl: "AutoML training",
+  train: "Model training",
+  predict: "Predictions",
+};
+
+function endpointLabel(ep: EndpointInfo): string {
+  const segments = ep.path.split("/").filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = (segments[i] ?? "").toLowerCase();
+    if (seg.startsWith("{")) continue;
+    const known = SEGMENT_LABELS[seg];
+    if (known) return known;
+    if (/^[a-z][a-z0-9_-]*$/.test(seg)) {
+      return seg.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+  }
+  return ep.summary.trim() || "Analysis";
+}
 
 function EndpointCard({
   ep,
@@ -53,15 +105,14 @@ function EndpointCard({
     <section className="panel endpoint-card">
       <header className="endpoint-head">
         <div>
-          <span className="method-badge">{ep.method}</span>
-          <code>{ep.path}</code>
+          <h3 className="endpoint-title">{endpointLabel(ep)}</h3>
         </div>
         {ep.summary && <p>{ep.summary}</p>}
       </header>
       <div className="endpoint-body">
         {query.isPending && (
           <div className="endpoint-loading">
-            <Loader2 size={18} className="spin" /> Running {ep.method} {ep.path}…
+            <Loader2 size={18} className="spin" /> Running analysis…
           </div>
         )}
         {query.isError && <EndpointError error={query.error} />}
@@ -77,6 +128,7 @@ export function AnalysisWorkspace() {
   const backend = useBackend();
   const { configured, doc, datasets } = backend;
   const queryClient = useQueryClient();
+  useRefreshOnActivate("/analysis", ["analysis-result"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [tab, setTab] = useState<AnalysisTab>("overview");
   const [datasetId, setDatasetId] = useState<string>("");
@@ -127,12 +179,7 @@ export function AnalysisWorkspace() {
         description="Run supported analysis operations against your connected dataset and explore the results."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
-          <button className="primary-button" onClick={runAnalysis} disabled={!selectedDataset}>
-            <Play size={16} /> Run analysis
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -140,8 +187,8 @@ export function AnalysisWorkspace() {
         <div className="connection-strip">
           <span>
             <PlugZap size={17} />
-            <strong>Not signed in.</strong> Sign in to inspect its
-            OpenAPI schema and run real analysis.
+            <strong>Not signed in.</strong> Sign in to inspect its OpenAPI schema and run real
+            analysis.
           </span>
           <button className="secondary-button" onClick={() => setConnectOpen(true)}>
             Sign in <ArrowRight size={15} />

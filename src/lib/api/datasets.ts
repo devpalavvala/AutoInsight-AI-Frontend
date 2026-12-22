@@ -22,9 +22,10 @@ export function validateDatasetFile(file: File): File {
 }
 
 function datasetId(id: string): string {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+  // Accept any non-empty single path segment (UUIDs and other backend ID formats).
+  if (typeof id !== "string" || !id.trim() || id.includes("/") || id.includes("?"))
     throw new Error("Invalid dataset ID.");
-  return id;
+  return id.trim();
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -56,23 +57,43 @@ export interface DatasetRow {
 
 export async function listDatasets(): Promise<DatasetRow[]> {
   const body = unwrap(await apiFetch("/api/v1/analysis/cloud/datasets"));
-  const list = body["datasets"];
+  // Accept common envelope shapes: {datasets:[...]}, {data:[...]}, {items:[...]}, or a bare array.
+  let list: unknown = body["datasets"] ?? body["data"] ?? body["items"] ?? body["results"];
+  if (list === undefined && Array.isArray(body)) list = body;
+  if (!Array.isArray(list)) {
+    // Some backends wrap the payload one level deeper, e.g. {success:true, data:{datasets:[...]}}.
+    for (const v of Object.values(body)) {
+      const inner = asRecord(v);
+      if (inner) {
+        const candidate = inner["datasets"] ?? inner["data"] ?? inner["items"] ?? inner["results"];
+        if (Array.isArray(candidate)) {
+          list = candidate;
+          break;
+        }
+      }
+    }
+  }
   if (!Array.isArray(list)) throw new Error("Dataset list is unavailable.");
   return list
     .map((row) => {
       const obj = asRecord(row);
       if (!obj) return null;
-      const id = typeof obj["id"] === "string" ? obj["id"] : null;
+      const pickStr = (...keys: string[]) =>
+        keys.map((k) => obj[k]).find((v) => typeof v === "string" && v) as string | undefined;
+      const pickNum = (...keys: string[]) =>
+        keys.map((k) => obj[k]).find((v) => typeof v === "number" && Number.isFinite(v)) as
+          number | undefined;
+      const id = pickStr("id", "dataset_id", "uuid", "datasetId");
       if (!id) return null;
       return {
         id,
-        filename: typeof obj["filename"] === "string" ? obj["filename"] : null,
-        file_type: typeof obj["file_type"] === "string" ? obj["file_type"] : null,
-        file_size: typeof obj["file_size"] === "number" ? obj["file_size"] : null,
-        row_count: typeof obj["row_count"] === "number" ? obj["row_count"] : null,
-        column_count: typeof obj["column_count"] === "number" ? obj["column_count"] : null,
-        created_at: typeof obj["created_at"] === "string" ? obj["created_at"] : null,
-        status: typeof obj["status"] === "string" ? obj["status"] : null,
+        filename: pickStr("filename", "name", "file_name", "original_filename") ?? null,
+        file_type: pickStr("file_type", "type", "format", "extension") ?? null,
+        file_size: pickNum("file_size", "size", "size_bytes", "file_size_bytes") ?? null,
+        row_count: pickNum("row_count", "rows", "num_rows") ?? null,
+        column_count: pickNum("column_count", "columns", "num_columns") ?? null,
+        created_at: pickStr("created_at", "uploaded_at", "createdAt", "timestamp") ?? null,
+        status: pickStr("status", "state") ?? null,
         raw: obj,
       } satisfies DatasetRow;
     })
@@ -86,16 +107,28 @@ export async function uploadDataset(file: File): Promise<{ id: string }> {
   const data = unwrap(
     await apiFetch("/api/v1/analysis/cloud/datasets/upload", { method: "POST", body }),
   );
-  const id = data["dataset_id"];
-  if (typeof id !== "string") throw new Error("Upload response did not include a dataset ID.");
-  datasetId(id);
-  return { id };
+  // Accept dataset_id at top level or nested under dataset/data.
+  const nested = asRecord(data["dataset"]) ?? asRecord(data["data"]);
+  const id =
+    data["dataset_id"] ??
+    data["id"] ??
+    nested?.["id"] ??
+    nested?.["dataset_id"] ??
+    (typeof data["dataset"] === "string" ? data["dataset"] : undefined);
+  if (typeof id !== "string" || !id.trim())
+    throw new Error("Upload response did not include a dataset ID.");
+  return { id: id.trim() };
 }
 
 export async function getDataset(id: string): Promise<Record<string, unknown>> {
   const data = unwrap(await apiFetch(`/api/v1/analysis/cloud/datasets/${datasetId(id)}`));
-  const ds = asRecord(data["dataset"]);
-  if (!ds || ds["id"] !== id)
+  const ds =
+    asRecord(data["dataset"]) ??
+    asRecord(data["data"]) ??
+    (Object.keys(data).length <= 8 ? data : null);
+  if (!ds) throw new Error("Dataset metadata response was empty.");
+  const returnedId = ds["id"] ?? ds["dataset_id"];
+  if (returnedId !== undefined && String(returnedId) !== id)
     throw new Error("Dataset metadata did not match the requested dataset.");
   return ds;
 }
@@ -111,23 +144,69 @@ export interface DatasetPreview {
 
 export async function previewDataset(id: string): Promise<DatasetPreview> {
   const data = unwrap(await apiFetch(`/api/v1/analysis/cloud/datasets/${datasetId(id)}/preview`));
-  const columns = data["column_names"];
-  const rows = data["preview"];
-  if (
-    data["dataset_id"] !== id ||
-    !Array.isArray(columns) ||
-    !columns.every((c) => typeof c === "string") ||
-    !Array.isArray(rows) ||
-    !rows.every((r) => asRecord(r) !== null)
-  ) {
-    throw new Error("Unexpected dataset preview response.");
+  // Tolerant field discovery — backends vary: column_names|columns|fields,
+  // preview|data|sample|rows(array), objects or positional arrays.
+  const returnedId = data["dataset_id"] ?? data["id"];
+  if (returnedId !== undefined && String(returnedId) !== id)
+    throw new Error("Preview did not match the requested dataset.");
+
+  let columns = data["column_names"] ?? data["columns"] ?? data["fields"];
+  let rows = data["preview"] ?? data["data"] ?? data["sample"];
+  if (!Array.isArray(rows) && Array.isArray(data["rows"])) rows = data["rows"];
+
+  // Positional array rows → objects keyed by column name (once known).
+  const normalizeRow = (r: unknown): Record<string, unknown> | null => {
+    if (asRecord(r)) return r as Record<string, unknown>;
+    if (Array.isArray(r) && Array.isArray(columns)) {
+      const obj: Record<string, unknown> = {};
+      (columns as unknown[]).forEach((c, i) => {
+        if (typeof c === "string") obj[c] = r[i] ?? null;
+      });
+      return obj;
+    }
+    return null;
+  };
+
+  if (!Array.isArray(rows)) throw new Error("Unexpected dataset preview response.");
+  const normalized = rows.map(normalizeRow);
+  if (normalized.every((r) => r === null)) throw new Error("Unexpected dataset preview response.");
+
+  // Derive column names from the first object row when not provided.
+  if (!Array.isArray(columns) || !columns.every((c) => typeof c === "string")) {
+    const first = normalized.find((r) => r !== null);
+    columns = first ? Object.keys(first) : [];
   }
+
+  const rowCount =
+    typeof data["rows"] === "number" && !Array.isArray(data["rows"])
+      ? data["rows"]
+      : typeof data["row_count"] === "number"
+        ? data["row_count"]
+        : null;
+  const colCount =
+    typeof data["columns"] === "number" && !Array.isArray(data["columns"])
+      ? data["columns"]
+      : Array.isArray(columns)
+        ? columns.length
+        : null;
+
+  // Columns may arrive as strings or as {name: ...} descriptors.
+  const columnNames = (Array.isArray(columns) ? columns : [])
+    .map((c) =>
+      typeof c === "string"
+        ? c
+        : typeof asRecord(c)?.["name"] === "string"
+          ? (asRecord(c)?.["name"] as string)
+          : null,
+    )
+    .filter((c): c is string => typeof c === "string" && c.length > 0);
+
   return {
     dataset_id: id,
-    rows: typeof data["rows"] === "number" ? data["rows"] : null,
-    columns: typeof data["columns"] === "number" ? data["columns"] : null,
-    column_names: columns as string[],
-    preview: rows as Record<string, unknown>[],
+    rows: rowCount,
+    columns: colCount,
+    column_names: columnNames,
+    preview: normalized.filter((r): r is Record<string, unknown> => r !== null),
     raw: data,
   };
 }

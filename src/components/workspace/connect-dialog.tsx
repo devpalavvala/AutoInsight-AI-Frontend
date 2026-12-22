@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { fetchOpenApi, setApiConfig } from "@/lib/api/client";
+import { fetchOpenApi, setAuthTokens } from "@/lib/api/client";
 import { login } from "@/lib/api/auth";
 
 export function ConnectDialog({
@@ -30,8 +30,8 @@ export function ConnectDialog({
     setError(null);
     setTesting(true);
     try {
-      const accessToken = await login(email.trim(), password);
-      setApiConfig(accessToken);
+      const { accessToken, refreshToken } = await login(email.trim(), password);
+      setAuthTokens(accessToken, refreshToken);
       await fetchOpenApi();
       await queryClient.invalidateQueries({ queryKey: ["openapi"] });
       await queryClient.invalidateQueries({ queryKey: ["datasets"] });

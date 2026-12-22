@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -17,9 +17,10 @@ import {
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { EndpointError } from "../analysis/result-view";
-import { fetchEda, extractColumns } from "@/lib/api/visualizations";
+import { previewDataset, runDatasetAnalysis } from "@/lib/api/datasets";
 import {
   discoverAutomlOps,
   listModels,
@@ -41,11 +42,44 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TrainingResults } from "./training-results";
+import { metricLabel } from "@/lib/utils";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 
 /* ---------- prediction payload helpers ---------- */
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+/** Real column names from a dataset profile payload (column_details[].name). */
+function extractProfileColumns(payload: unknown): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const collect = (value: unknown, depth: number) => {
+    if (depth > 4 || out.length >= 200) return;
+    const obj = asRecord(value);
+    if (!obj) return;
+    for (const [k, val] of Object.entries(obj)) {
+      if (/column_?details|columns|fields|schema/i.test(k) && Array.isArray(val)) {
+        for (const item of val) {
+          const rec = asRecord(item);
+          const name =
+            typeof item === "string"
+              ? item
+              : rec
+                ? (rec["name"] ?? rec["column"] ?? rec["column_name"])
+                : null;
+          if (typeof name === "string" && name && !seen.has(name)) {
+            seen.add(name);
+            out.push(name);
+          }
+        }
+      }
+      collect(val, depth + 1);
+    }
+  };
+  collect(payload, 0);
+  return out;
 }
 
 interface PredictionData {
@@ -113,6 +147,7 @@ export function AutomlStudio() {
   const backend = useBackend();
   const { configured, doc, datasets } = backend;
   const queryClient = useQueryClient();
+  useRefreshOnActivate("/automl", ["automl-models", "dataset-columns"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [tab, setTab] = useState<StudioTab>("training");
   const [datasetId, setDatasetId] = useState("");
@@ -130,18 +165,25 @@ export function AutomlStudio() {
   const ops = useMemo<AutomlOps>(() => discoverAutomlOps(doc), [doc]);
   const selectedDataset = datasetId || datasets[0]?.id || "";
 
-  // Column names for the target selector come from the real EDA endpoint.
+  // Column names for the target selector: the profile endpoint returns the
+  // authoritative column_details[].name list; preview is the fallback.
   const columnsQuery = useQuery({
-    queryKey: ["eda-columns", selectedDataset],
+    queryKey: ["dataset-columns", selectedDataset],
     enabled: !!selectedDataset && configured,
     staleTime: 5 * 60 * 1000,
     retry: 1,
-    queryFn: () => fetchEda(selectedDataset),
+    queryFn: async () => {
+      try {
+        const profile = await runDatasetAnalysis(selectedDataset, "profile");
+        const names = extractProfileColumns(profile);
+        if (names.length) return names;
+      } catch {
+        // fall through to preview
+      }
+      return (await previewDataset(selectedDataset)).column_names;
+    },
   });
-  const columns = useMemo(
-    () => (columnsQuery.data ? extractColumns(columnsQuery.data) : []),
-    [columnsQuery.data],
-  );
+  const columns = useMemo(() => columnsQuery.data ?? [], [columnsQuery.data]);
 
   const modelsQuery = useQuery({
     queryKey: ["automl-models"],
@@ -154,6 +196,26 @@ export function AutomlStudio() {
     () => (modelsQuery.data ? normalizeModels(modelsQuery.data) : []),
     [modelsQuery.data],
   );
+  // The backend has no model-list route, so models trained in this browser
+  // are kept in localStorage (real backend model_id) for Saved models /
+  // Predictions — they survive reloads and section switches.
+  const [sessionModels, setSessionModels] = useState<SavedModel[]>(() => {
+    try {
+      const raw = localStorage.getItem("autointel.automlModels");
+      const parsed = raw ? (JSON.parse(raw) as SavedModel[]) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("autointel.automlModels", JSON.stringify(sessionModels));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [sessionModels]);
+  const allModels = useMemo(() => [...models, ...sessionModels], [models, sessionModels]);
 
   const trainMutation = useMutation({
     mutationFn: () =>
@@ -163,9 +225,25 @@ export function AutomlStudio() {
         taskType,
       }),
     onSuccess: (payload) => {
-      setTrainingResult(normalizeTrainingResult(payload));
+      const result = normalizeTrainingResult(payload);
+      setTrainingResult(result);
       setTrainError(null);
       setTab("training");
+      if (result.modelId) {
+        const trained: SavedModel = {
+          id: result.modelId,
+          name: result.selectedModel ?? result.modelId,
+          taskType: result.taskType,
+          datasetId: selectedDataset,
+          targetColumn: result.targetColumn,
+          metrics: result.metrics,
+          trainedAt: new Date().toISOString(),
+          raw: payload,
+        };
+        setSessionModels((prev) => [trained, ...prev.filter((m) => m.id !== trained.id)]);
+        setPredModelId(trained.id);
+        setPredDatasetId(selectedDataset);
+      }
       queryClient.invalidateQueries({ queryKey: ["automl-models"] });
     },
     onError: (e) => {
@@ -178,7 +256,7 @@ export function AutomlStudio() {
     mutationFn: () =>
       predictModel(ops, {
         modelId: predModelId,
-        datasetId: predDatasetId || undefined,
+        datasetId: predDatasetId || selectedModel?.datasetId || undefined,
         file: predFile ?? undefined,
       }),
     onSuccess: (payload) => {
@@ -192,7 +270,7 @@ export function AutomlStudio() {
   });
 
   const canTrain = !!selectedDataset && !!targetColumn && !!ops.train && !trainMutation.isPending;
-  const selectedModel = models.find((m) => m.id === predModelId) ?? null;
+  const selectedModel = allModels.find((m) => m.id === predModelId) ?? null;
 
   const downloadPredictions = () => {
     if (!prediction) return;
@@ -217,12 +295,10 @@ export function AutomlStudio() {
       <PageTitle
         label="MODULE 32 · AUTOMATED ML"
         title="AutoML studio"
-        description="Train, compare, explain and deploy predictions with your existing Python AutoML engine."
+        description="Train, compare, explain and deploy predictions with your existing AutoML engine."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
-          </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
         </div>
       </PageTitle>
 
@@ -277,6 +353,7 @@ export function AutomlStudio() {
             onClick={() => {
               backend.refresh();
               queryClient.invalidateQueries({ queryKey: ["automl-models"] });
+              queryClient.invalidateQueries({ queryKey: ["dataset-columns"] });
             }}
             disabled={!configured}
           >
@@ -338,7 +415,16 @@ export function AutomlStudio() {
                 </Select>
                 {!columns.length && !columnsQuery.isPending && (
                   <p className="result-note">
-                    Column names come from the backend EDA endpoint; none were returned.
+                    {columnsQuery.isError ? (
+                      <>
+                        <AlertTriangle size={12} /> Could not load columns
+                        {columnsQuery.error instanceof Error
+                          ? `: ${columnsQuery.error.message}`
+                          : "."}
+                      </>
+                    ) : (
+                      "Column names come from the dataset profile; none were returned."
+                    )}
                   </p>
                 )}
               </div>
@@ -373,8 +459,8 @@ export function AutomlStudio() {
               </button>
               {trainMutation.isPending && (
                 <p className="result-note">
-                  <Loader2 size={12} className="spin" /> The Python engine is training candidates —
-                  this can take several minutes. Duplicate requests are prevented while running.
+                  <Loader2 size={12} className="spin" /> The engine is training candidates — this
+                  can take several minutes. Duplicate requests are prevented while running.
                 </p>
               )}
               {!ops.train && doc && (
@@ -415,27 +501,30 @@ export function AutomlStudio() {
               <h3 className="endpoint-title">Saved models</h3>
             </div>
             <span className="viz-source">
-              {models.length} model{models.length === 1 ? "" : "s"}
+              {allModels.length} model{allModels.length === 1 ? "" : "s"}
             </span>
           </header>
           <div className="endpoint-body">
-            {modelsQuery.isPending && configured ? (
+            {modelsQuery.isLoading && configured ? (
               <div className="endpoint-loading">
                 <Loader2 size={18} className="spin" /> Loading saved models…
               </div>
             ) : modelsQuery.isError ? (
               <EndpointError error={modelsQuery.error} />
-            ) : !ops.models ? (
+            ) : !ops.models && !sessionModels.length ? (
               <div className="viz-no-data">
                 <AlertTriangle size={22} />
-                <p>No model-list endpoint was found in your API schema.</p>
+                <p>
+                  Your API has no model-list endpoint — models trained in this session appear here
+                  until you refresh.
+                </p>
               </div>
-            ) : models.length === 0 ? (
+            ) : allModels.length === 0 ? (
               <div className="viz-no-data">
                 <Save size={22} />
                 <p>
-                  No saved models yet. Train a model first — the Python engine persists it in
-                  private storage.
+                  No saved models yet. Train a model first — the engine persists it in private
+                  storage.
                 </p>
               </div>
             ) : (
@@ -452,28 +541,45 @@ export function AutomlStudio() {
                     </tr>
                   </thead>
                   <tbody>
-                    {models.map((m) => (
-                      <tr key={m.id}>
-                        <td>{m.name}</td>
-                        <td>{m.taskType ?? "—"}</td>
-                        <td>
-                          <code>{m.datasetId ?? "—"}</code>
-                        </td>
-                        <td>{m.targetColumn ?? "—"}</td>
-                        <td>
-                          {Object.keys(m.metrics).length
-                            ? Object.entries(m.metrics)
-                                .slice(0, 3)
-                                .map(
-                                  ([k, v]) =>
-                                    `${k}: ${typeof v === "number" ? v.toPrecision(4) : v}`,
-                                )
-                                .join(" · ")
-                            : "—"}
-                        </td>
-                        <td>{m.trainedAt ? new Date(m.trainedAt).toLocaleDateString() : "—"}</td>
-                      </tr>
-                    ))}
+                    {allModels.map((m) => {
+                      const dsLabel = m.datasetId
+                        ? (datasets.find((d) => d.id === m.datasetId)?.label ??
+                          `${m.datasetId.slice(0, 8)}…`)
+                        : null;
+                      return (
+                        <tr key={m.id}>
+                          <td>{m.name}</td>
+                          <td>
+                            {m.taskType
+                              ? m.taskType.charAt(0).toUpperCase() + m.taskType.slice(1)
+                              : "—"}
+                          </td>
+                          <td title={m.datasetId ?? undefined}>{dsLabel ?? "—"}</td>
+                          <td>{m.targetColumn ?? "—"}</td>
+                          <td>
+                            {Object.keys(m.metrics).length
+                              ? Object.entries(m.metrics)
+                                  .slice(0, 3)
+                                  .map(
+                                    ([k, v]) =>
+                                      `${metricLabel(k)}: ${
+                                        typeof v === "number" ? Number(v.toPrecision(4)) : v
+                                      }`,
+                                  )
+                                  .join(" · ")
+                              : "—"}
+                          </td>
+                          <td>
+                            {m.trainedAt
+                              ? new Date(m.trainedAt).toLocaleString(undefined, {
+                                  dateStyle: "medium",
+                                  timeStyle: "short",
+                                })
+                              : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -498,21 +604,21 @@ export function AutomlStudio() {
                 <Select
                   value={predModelId}
                   onValueChange={setPredModelId}
-                  disabled={!models.length}
+                  disabled={!allModels.length}
                 >
                   <SelectTrigger id="pred-model" aria-label="Saved model">
                     <SelectValue
                       placeholder={
                         modelsQuery.isPending
                           ? "Loading models…"
-                          : models.length
+                          : allModels.length
                             ? "Select a model"
                             : "No saved models"
                       }
                     />
                   </SelectTrigger>
                   <SelectContent>
-                    {models.map((m: SavedModel) => (
+                    {allModels.map((m: SavedModel) => (
                       <SelectItem key={m.id} value={m.id}>
                         {m.name} ({m.taskType ?? "model"})
                       </SelectItem>
@@ -688,9 +794,9 @@ export function AutomlStudio() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          All training, evaluation, explanation and prediction results come from your Python AutoML
-          engine via the documented API. Model artifacts stay in private Supabase storage — no model
-          files are exposed or deserialized in the browser.
+          All training, evaluation, explanation and prediction results come from your AutoML engine
+          via the documented API. Model artifacts stay in private Supabase storage — no model files
+          are exposed or deserialized in the browser.
         </span>
       </div>
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
@@ -16,11 +16,12 @@ import {
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
+import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { EndpointError } from "../analysis/result-view";
-import { fetchEda } from "@/lib/api/visualizations";
+import { previewDataset, runDatasetAnalysis } from "@/lib/api/datasets";
 import {
-  extractColumnInfo,
+  extractProfileColumns,
   fetchForecast,
   normalizeForecast,
   type ColumnInfo,
@@ -46,6 +47,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 
 const FREQUENCIES = [
   { value: "D", label: "Daily (D)" },
@@ -239,6 +241,8 @@ function SummaryCards({ data }: { data: ForecastData }) {
 
 export function ForecastStudio() {
   const backend = useBackend();
+  const queryClient = useQueryClient();
+  useRefreshOnActivate("/forecasting", ["forecast-columns"]);
   const { configured, doc, datasets } = backend;
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [datasetId, setDatasetId] = useState("");
@@ -252,17 +256,26 @@ export function ForecastStudio() {
 
   const selectedDataset = datasetId || datasets[0]?.id || "";
 
+  // Column names/types come from the dataset profile (authoritative
+  // column_details), with the preview endpoint as fallback.
   const columnsQuery = useQuery({
-    queryKey: ["eda-columns", selectedDataset],
+    queryKey: ["forecast-columns", selectedDataset],
     enabled: !!selectedDataset && configured,
     staleTime: 5 * 60 * 1000,
     retry: 1,
-    queryFn: () => fetchEda(selectedDataset),
+    queryFn: async (): Promise<ColumnInfo[]> => {
+      try {
+        const profile = await runDatasetAnalysis(selectedDataset, "profile");
+        const cols = extractProfileColumns(profile);
+        if (cols.length) return cols;
+      } catch {
+        // fall through to preview
+      }
+      const preview = await previewDataset(selectedDataset);
+      return preview.column_names.map((name) => ({ name, dtype: null }));
+    },
   });
-  const columns = useMemo<ColumnInfo[]>(
-    () => (columnsQuery.data ? extractColumnInfo(columnsQuery.data) : []),
-    [columnsQuery.data],
-  );
+  const columns = useMemo<ColumnInfo[]>(() => columnsQuery.data ?? [], [columnsQuery.data]);
   const dateColumns = useMemo(
     () => columns.filter((c) => looksLikeDate(c.dtype, c.name)),
     [columns],
@@ -273,7 +286,7 @@ export function ForecastStudio() {
     mutationFn: () =>
       fetchForecast(selectedDataset, {
         targetColumn,
-        dateColumn: dateColumn || undefined,
+        dateColumn: dateColumn && dateColumn !== "__auto__" ? dateColumn : undefined,
         periods: periods ? parseInt(periods, 10) : undefined,
         frequency: frequency || undefined,
         aggregation: aggregation || undefined,
@@ -282,14 +295,15 @@ export function ForecastStudio() {
     onSuccess: (payload) => setResult(normalizeForecast(payload)),
   });
 
+  // Backend constraints: periods 1–365, seasonal_period 2–365 when provided.
   const periodsValid =
     periods.trim() === "" ||
-    (Number.isInteger(Number(periods)) && Number(periods) >= 1 && Number(periods) <= 500);
+    (Number.isInteger(Number(periods)) && Number(periods) >= 1 && Number(periods) <= 365);
   const seasonalValid =
     seasonalPeriod.trim() === "" ||
     (Number.isInteger(Number(seasonalPeriod)) &&
-      Number(seasonalPeriod) >= 0 &&
-      Number(seasonalPeriod) <= 366);
+      Number(seasonalPeriod) >= 2 &&
+      Number(seasonalPeriod) <= 365);
   const canGenerate =
     !!selectedDataset &&
     !!targetColumn &&
@@ -326,12 +340,20 @@ export function ForecastStudio() {
       <PageTitle
         label="MODULE 33 · TIME-SERIES FORECASTING"
         title="Forecasting studio"
-        description="Generate forecasts with your existing Python forecasting engine — estimates based on historical data, not guaranteed outcomes."
+        description="Generate forecasts with your existing forecasting engine — estimates based on historical data, not guaranteed outcomes."
       >
         <div className="heading-actions">
-          <button className="secondary-button" onClick={() => setConnectOpen(true)}>
-            <PlugZap size={16} /> Sign in
+          <button
+            className="secondary-button"
+            onClick={() => {
+              backend.refresh();
+              queryClient.invalidateQueries({ queryKey: ["forecast-columns"] });
+            }}
+            disabled={!configured}
+          >
+            <RefreshCw size={15} /> Refresh
           </button>
+          <AuthButton onSignIn={() => setConnectOpen(true)} />
           <button
             className="primary-button"
             disabled={!canGenerate}
@@ -351,8 +373,7 @@ export function ForecastStudio() {
         <div className="connection-strip">
           <span>
             <PlugZap size={17} />
-            <strong>Not signed in.</strong> Sign in to generate forecasts from your
-            datasets.
+            <strong>Not signed in.</strong> Sign in to generate forecasts from your datasets.
           </span>
           <button className="secondary-button" onClick={() => setConnectOpen(true)}>
             Sign in <ArrowRight size={15} />
@@ -412,6 +433,14 @@ export function ForecastStudio() {
                   ))}
                 </SelectContent>
               </Select>
+              {columnsQuery.isError && (
+                <p className="result-note">
+                  <AlertTriangle size={11} />{" "}
+                  {columnsQuery.error instanceof Error
+                    ? columnsQuery.error.message
+                    : "Could not load columns."}
+                </p>
+              )}
             </div>
             <div className="config-field">
               <Label>Numerical target column</Label>
@@ -434,6 +463,11 @@ export function ForecastStudio() {
                   ))}
                 </SelectContent>
               </Select>
+              {!numericColumns.length && !columnsQuery.isPending && !columnsQuery.isError && (
+                <p className="result-note">
+                  No numeric columns detected in this dataset's profile.
+                </p>
+              )}
             </div>
             <div className="config-field">
               <Label htmlFor="fc-periods">Forecast periods</Label>
@@ -441,11 +475,11 @@ export function ForecastStudio() {
                 id="fc-periods"
                 type="number"
                 min={1}
-                max={500}
+                max={365}
                 value={periods}
                 onChange={(e) => setPeriods(e.target.value)}
               />
-              {!periodsValid && <p className="result-note">Enter an integer between 1 and 500.</p>}
+              {!periodsValid && <p className="result-note">Enter an integer between 1 and 365.</p>}
             </div>
             <div className="config-field">
               <Label>Frequency</Label>
@@ -482,14 +516,14 @@ export function ForecastStudio() {
               <Input
                 id="fc-seasonal"
                 type="number"
-                min={0}
-                max={366}
+                min={2}
+                max={365}
                 placeholder="e.g. 12"
                 value={seasonalPeriod}
                 onChange={(e) => setSeasonalPeriod(e.target.value)}
               />
               {!seasonalValid && (
-                <p className="result-note">Enter an integer between 0 and 366, or leave empty.</p>
+                <p className="result-note">Enter an integer between 2 and 365, or leave empty.</p>
               )}
             </div>
             {forecastMutation.isError != null && forecastMutation.error != null && (
@@ -583,6 +617,47 @@ export function ForecastStudio() {
                               : JSON.stringify(result.seasonality)}
                           </p>
                         )}
+                        {result.failedModels.length > 0 && (
+                          <p className="result-note">
+                            <AlertTriangle size={11} /> Models that failed during comparison:{" "}
+                            {result.failedModels.join(", ")}
+                          </p>
+                        )}
+                        {result.modelComparison.length > 0 && (
+                          <div className="result-table-wrap">
+                            <table className="result-table">
+                              <thead>
+                                <tr>
+                                  {Object.keys(result.modelComparison[0] ?? {})
+                                    .filter((k) => k !== "error")
+                                    .slice(0, 6)
+                                    .map((k) => (
+                                      <th key={k}>{k.replace(/_/g, " ")}</th>
+                                    ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {result.modelComparison.slice(0, 10).map((row, i) => (
+                                  <tr key={i}>
+                                    {Object.keys(result.modelComparison[0] ?? {})
+                                      .filter((k) => k !== "error")
+                                      .slice(0, 6)
+                                      .map((k) => {
+                                        const v = row[k];
+                                        return (
+                                          <td key={k}>
+                                            {typeof v === "number"
+                                              ? v.toPrecision(5)
+                                              : String(v ?? "—")}
+                                          </td>
+                                        );
+                                      })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
                       </div>
                     </section>
                   )}
@@ -646,9 +721,8 @@ export function ForecastStudio() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Forecasts are produced by your Python forecasting engine via{" "}
-          <code>GET /api/v1/analysis/datasets/{"{id}"}/forecast</code>. Prediction intervals, model
-          details and metrics appear only when the backend returns them.
+          Forecasts are produced by your forecasting engine. Prediction intervals, model details and
+          metrics appear only when the backend returns them.
         </span>
       </div>
 

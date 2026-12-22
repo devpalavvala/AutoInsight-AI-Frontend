@@ -21,10 +21,12 @@ import {
 } from "@/lib/api/datasets";
 import { ResultView, EndpointError } from "../analysis/result-view";
 import { PageTitle } from "../tool-pages";
+import { useRefreshOnActivate } from "../use-activate-refresh";
 
 type Tab = "preview" | "profile" | "eda";
 
 export function DatasetDetails({ datasetId }: { datasetId: string }) {
+  useRefreshOnActivate("/datasets/", ["dataset-meta", "dataset-preview"]);
   const [tab, setTab] = useState<Tab>("preview");
   const [analysis, setAnalysis] = useState<Partial<Record<"profile" | "eda", unknown>>>({});
   const [analysisErrors, setAnalysisErrors] = useState<Partial<Record<"profile" | "eda", string>>>(
@@ -196,40 +198,51 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
               {tab === "preview" && (
                 <>
                   {previewQuery.isError && <EndpointError error={previewQuery.error} />}
-                  {preview && (
-                    <>
-                      <p className="dataset-preview-note">
-                        Showing {preview.preview.length} of {preview.rows ?? "?"} rows (backend
-                        preview limit: 20).
-                      </p>
-                      <div className="result-table-wrap">
-                        <table className="result-table dataset-preview">
-                          <thead>
-                            <tr>
-                              <th>#</th>
-                              {preview.column_names.map((column, i) => (
-                                <th key={i}>{column}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {preview.preview.map((row, index) => (
-                              <tr key={index}>
-                                <th scope="row">{index + 1}</th>
+                  {preview &&
+                    (String(metadata?.["file_type"] ?? "").toLowerCase() === "json" ? (
+                      <>
+                        <p className="dataset-preview-note">
+                          JSON preview — first {preview.preview.length} of {preview.rows ?? "?"}{" "}
+                          records.
+                        </p>
+                        <pre className="dataset-json-preview">
+                          {JSON.stringify(preview.preview, null, 2)}
+                        </pre>
+                      </>
+                    ) : (
+                      <>
+                        <p className="dataset-preview-note">
+                          Showing {preview.preview.length} of {preview.rows ?? "?"} rows (backend
+                          preview limit: 20).
+                        </p>
+                        <div className="result-table-wrap">
+                          <table className="result-table dataset-preview">
+                            <thead>
+                              <tr>
+                                <th>#</th>
                                 {preview.column_names.map((column, i) => (
-                                  <td key={i}>
-                                    <div className="dataset-cell">
-                                      {cellText(Object.hasOwn(row, column) ? row[column] : null)}
-                                    </div>
-                                  </td>
+                                  <th key={i}>{column}</th>
                                 ))}
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )}
+                            </thead>
+                            <tbody>
+                              {preview.preview.map((row, index) => (
+                                <tr key={index}>
+                                  <th scope="row">{index + 1}</th>
+                                  {preview.column_names.map((column, i) => (
+                                    <td key={i}>
+                                      <div className="dataset-cell">
+                                        {cellText(Object.hasOwn(row, column) ? row[column] : null)}
+                                      </div>
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    ))}
                 </>
               )}
 
@@ -266,8 +279,7 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
         <span>
           <FileSpreadsheet size={14} style={{ verticalAlign: "-2px", marginRight: 4 }} />
           Preview shows the first rows returned by the backend. Profile and EDA run the existing
-          Python analysis engine on demand — results are shown here only, not persisted by this
-          page.
+          analysis engine on demand — results are shown here only, not persisted by this page.
         </span>
       </div>
     </>

@@ -1,12 +1,11 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   ArrowUpRight,
   Bell,
   ChevronDown,
   ChevronsUpDown,
-  HelpCircle,
   Menu,
   Moon,
   PanelLeftClose,
@@ -18,6 +17,8 @@ import {
 import { navigation } from "./navigation";
 import { useCurrentUser, userLabel } from "@/lib/api/auth";
 import { getApiConfig } from "@/lib/api/client";
+import { formatDate } from "@/lib/api/datasets";
+import { useWorkspaceActivity } from "./use-activity";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 export function Brand() {
@@ -40,9 +41,37 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
   const [notifications, setNotifications] = useState(false);
-  const [help, setHelp] = useState(false);
   const [ready, setReady] = useState(false);
+  // Keep-alive: visited routes stay mounted (hidden) so local UI state —
+  // chat messages, expanded sections, form inputs, scroll — survives
+  // navigation instead of resetting on every section change.
+  const childrenRef = useRef(children);
+  childrenRef.current = children;
+  const [pages, setPages] = useState<Record<string, ReactNode>>({});
   const meQuery = useCurrentUser();
+  const { signedIn: activitySignedIn, activity } = useWorkspaceActivity();
+  const [lastSeen, setLastSeen] = useState(0);
+  useEffect(() => {
+    try {
+      setLastSeen(Number(localStorage.getItem("autointel.notifSeen") ?? 0) || 0);
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+  const unreadCount = activity.filter((item) => {
+    const t = Date.parse(item.at ?? "");
+    return Number.isFinite(t) && t > lastSeen;
+  }).length;
+  const openNotifications = () => {
+    setNotifications(true);
+    const now = Date.now();
+    setLastSeen(now);
+    try {
+      localStorage.setItem("autointel.notifSeen", String(now));
+    } catch {
+      /* storage unavailable */
+    }
+  };
   const user = userLabel(meQuery.data);
   const signedIn = !!getApiConfig().token;
   const displayName = user?.name ?? "Workspace visitor";
@@ -50,6 +79,26 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     setReady(true);
   }, []);
+  const firstNav = useRef(true);
+  useEffect(() => {
+    setPages((prev) => {
+      if (prev[pathname]) return prev;
+      const next = { ...prev, [pathname]: childrenRef.current };
+      const keys = Object.keys(next);
+      // Cap retained pages so long sessions don't accumulate DOM.
+      for (const k of keys.slice(0, Math.max(0, keys.length - 15))) {
+        if (k !== pathname) delete next[k];
+      }
+      return next;
+    });
+    // Notify kept-alive pages that they became visible again so they can
+    // refresh their data without losing local UI state.
+    if (firstNav.current) {
+      firstNav.current = false;
+    } else {
+      window.dispatchEvent(new CustomEvent("route-activated", { detail: pathname }));
+    }
+  }, [pathname]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
@@ -68,14 +117,14 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         <Link to="/" className="brand-link" aria-label="AutoInsight AI home">
           <Brand />
         </Link>
-        <button className="workspace-picker" onClick={() => setHelp(true)}>
-          <span className="workspace-avatar">A</span>
+        <Link to={signedIn ? "/settings" : "/login"} className="workspace-picker">
+          <span className="workspace-avatar">{avatarLetter}</span>
           <span className="nav-label">
-            <strong>Personal workspace</strong>
-            <small>Your analytics workspace</small>
+            <strong>{displayName}</strong>
+            <small>{user?.email ?? (signedIn ? "Signed in" : "Sign in to continue")}</small>
           </span>
           <ChevronsUpDown size={14} className="nav-label" />
-        </button>
+        </Link>
         <nav aria-label="Main navigation">
           {["WORKSPACE", "INTELLIGENCE", "MANAGE"].map((group) => (
             <div className="nav-group" key={group}>
@@ -107,25 +156,6 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             <p>Turn complex data into your next big idea.</p>
             <Link to="/assistant">
               Explore AI assistant <ArrowUpRight size={14} />
-            </Link>
-          </div>
-          <button className="nav-item" onClick={() => setHelp(true)}>
-            <HelpCircle size={18} />
-            <span className="nav-label">Help & documentation</span>
-            <ArrowUpRight size={14} className="nav-label ml-auto" />
-          </button>
-          <div className="sidebar-user">
-            <span className="user-avatar">{avatarLetter}</span>
-            <span className="nav-label">
-              <strong>{displayName}</strong>
-              <small>{user?.email ?? (signedIn ? "Signed in" : "Preview access")}</small>
-            </span>
-            <Link
-              to={signedIn ? "/settings" : "/login"}
-              className="nav-label"
-              aria-label={signedIn ? "Account settings" : "Sign in to your account"}
-            >
-              <ChevronsUpDown size={16} />
             </Link>
           </div>
         </div>
@@ -169,10 +199,15 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             )}
             <button
               className="icon-button notification-button"
-              aria-label="Notifications"
-              onClick={() => setNotifications(true)}
+              aria-label={
+                unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"
+              }
+              onClick={openNotifications}
             >
               <Bell size={18} />
+              {unreadCount > 0 && (
+                <span className="notif-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>
+              )}
             </button>
             <span className="topbar-divider" />
             <Link
@@ -184,7 +219,20 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </Link>
           </div>
         </header>
-        <main className="main-content">{children}</main>
+        <main className="main-content">
+          {(pages[pathname] ? Object.keys(pages) : [...Object.keys(pages), pathname]).map(
+            (path) => (
+              <div
+                key={path}
+                className="page-keepalive"
+                hidden={path !== pathname}
+                aria-hidden={path !== pathname}
+              >
+                {path === pathname ? children : pages[path]}
+              </div>
+            ),
+          )}
+        </main>
         <footer className="workspace-footer">
           <span>© 2026 AutoInsight AI</span>
           <span>
@@ -221,42 +269,54 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         </DialogContent>
       </Dialog>
       <Dialog open={notifications} onOpenChange={setNotifications}>
-        <DialogContent>
+        <DialogContent className="notif-dialog">
           <DialogTitle>Notifications</DialogTitle>
-          <DialogDescription>Updates from your analytics workspace.</DialogDescription>
-          <div className="modal-empty">
-            <Bell size={32} />
-            <h3>You’re all caught up</h3>
-            <p>Live notifications will appear when your backend is connected.</p>
-          </div>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={help} onOpenChange={setHelp}>
-        <DialogContent>
-          <DialogTitle>Welcome to AutoInsight AI</DialogTitle>
-          <DialogDescription>
-            Your workspace for data exploration and machine learning.
-          </DialogDescription>
-          <div className="help-steps">
-            <p>
-              <strong>01 · Sign in</strong>
-              <br />
-              Use your account to enable secure access and live data.
-            </p>
-            <p>
-              <strong>02 · Bring your data</strong>
-              <br />
-              Select a CSV, XLSX or JSON dataset to get started.
-            </p>
-            <p>
-              <strong>03 · Discover what’s next</strong>
-              <br />
-              Explore analysis, patterns, models and forecasts.
-            </p>
-          </div>
-          <Link to="/settings" className="primary-button" onClick={() => setHelp(false)}>
-            Open settings <ArrowUpRight size={16} />
-          </Link>
+          <DialogDescription>Recent activity in your workspace.</DialogDescription>
+          {!activitySignedIn ? (
+            <div className="modal-empty">
+              <Bell size={32} />
+              <h3>Sign in to see activity</h3>
+              <p>Dataset uploads and trained models will appear here.</p>
+            </div>
+          ) : activity.length === 0 ? (
+            <div className="modal-empty">
+              <Bell size={32} />
+              <h3>You’re all caught up</h3>
+              <p>No recent activity — uploads and trained models will appear here.</p>
+            </div>
+          ) : (
+            <ul className="activity-list notif-list">
+              {activity.slice(0, 10).map((item) => {
+                const inner = (
+                  <>
+                    <span className="activity-icon">
+                      <item.icon size={15} />
+                    </span>
+                    <span className="activity-text">
+                      <strong>{item.title}</strong>
+                      <span>{item.detail}</span>
+                    </span>
+                    <time>{formatDate(item.at)}</time>
+                  </>
+                );
+                return (
+                  <li key={item.key}>
+                    {item.to ? (
+                      <Link
+                        to={item.to}
+                        className="activity-item"
+                        onClick={() => setNotifications(false)}
+                      >
+                        {inner}
+                      </Link>
+                    ) : (
+                      <div className="activity-item">{inner}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </DialogContent>
       </Dialog>
     </div>

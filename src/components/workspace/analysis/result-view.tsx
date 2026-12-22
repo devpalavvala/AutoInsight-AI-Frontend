@@ -143,6 +143,15 @@ function DataTable({ model, maxRows = 200 }: { model: TableModel; maxRows?: numb
 
 /* ---------------- stat cards ---------------- */
 
+function prettyValue(v: Json): string {
+  const s = fmt(v);
+  // Humanize backend enum strings like "moderately_right_skewed".
+  if (typeof v === "string" && /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(v)) {
+    return s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+  return s;
+}
+
 function ScalarCards({ value }: { value: Record<string, Json> }) {
   const entries = Object.entries(value).filter(([, v]) => isPrimitive(v));
   if (!entries.length) return null;
@@ -151,7 +160,7 @@ function ScalarCards({ value }: { value: Record<string, Json> }) {
       {entries.map(([k, v]) => (
         <div className="stat-card result-stat" key={k}>
           <span className="stat-top">{k.replace(/_/g, " ")}</span>
-          <strong className="stat-value">{fmt(v)}</strong>
+          <strong className="stat-value">{prettyValue(v)}</strong>
         </div>
       ))}
     </div>
@@ -215,6 +224,26 @@ function toSeries(value: Json): SeriesModel | null {
         };
       }
     }
+  }
+  // Plain numeric maps {name: value} — e.g. category counts — become a bar
+  // chart. Statistical measure maps (mean/std/min…) stay as stat cards since
+  // mixing units in one chart is misleading.
+  const STAT_KEY =
+    /^(count|sum|mean|avg|average|median|mode|std|variance|std_?dev|min|max|minimum|maximum|range|q\d|skewness|kurtosis|percent|percentage|pct|p_?value|correlation|score)$/i;
+  const entries = Object.entries(obj);
+  if (
+    entries.length >= 3 &&
+    entries.length <= 40 &&
+    entries.every(([, v]) => isNumeric(v)) &&
+    !entries.every(([k]) => STAT_KEY.test(k))
+  ) {
+    return {
+      kind: "chart",
+      chart: "bar",
+      data: entries.map(([k, v]) => ({ name: k.replace(/_/g, " "), value: v as number })),
+      xKey: "name",
+      yKeys: ["value"],
+    };
   }
   return null;
 }
@@ -323,7 +352,15 @@ function toMatrix(value: Json): MatrixModel | null {
   const v = unwrap(value);
   if (!v || typeof v !== "object") return null;
   const obj = v as Record<string, Json>;
-  const matrix = pick(obj, ["matrix", "correlation_matrix", "correlations", "covariance"]);
+  const matrix = pick(obj, [
+    "matrix",
+    "correlation_matrix",
+    "correlations",
+    "covariance",
+    "pearson",
+    "spearman",
+  ]);
+  // Array-of-arrays form.
   if (Array.isArray(matrix) && matrix.length > 0) {
     const rows = matrix as Json[][];
     if (rows.every((r) => Array.isArray(r) && r.every(isNumeric))) {
@@ -333,6 +370,25 @@ function toMatrix(value: Json): MatrixModel | null {
       const cols = labels.map(fmt);
       const rowLabels = labels.length === rows.length ? cols : rows.map((_, i) => `#${i + 1}`);
       return { kind: "matrix", rowLabels, colLabels: cols, values: rows as number[][] };
+    }
+    return null;
+  }
+  // Nested-dict form {row: {col: number}} — the backend's matrix_to_json shape.
+  if (matrix && typeof matrix === "object") {
+    const m = matrix as Record<string, Record<string, Json>>;
+    const rowLabels = Object.keys(m);
+    const colLabels = [...new Set(rowLabels.flatMap((r) => Object.keys(m[r] ?? {})))];
+    if (
+      rowLabels.length > 0 &&
+      colLabels.length > 0 &&
+      rowLabels.every((r) => colLabels.every((c) => isNumeric(m[r]?.[c])))
+    ) {
+      return {
+        kind: "matrix",
+        rowLabels,
+        colLabels,
+        values: rowLabels.map((r) => colLabels.map((c) => m[r]?.[c] as number)),
+      };
     }
   }
   return null;
@@ -384,6 +440,19 @@ function MatrixHeatmap({ model }: { model: MatrixModel }) {
 
 function ListView({ value }: { value: Json }) {
   const items = Array.isArray(value) ? value : [];
+  // Primitive arrays (e.g. outlier_values) render as compact chips.
+  if (items.length > 0 && items.every(isPrimitive)) {
+    return (
+      <div className="result-chips">
+        {items.slice(0, 100).map((item, i) => (
+          <span className="result-chip" key={i}>
+            {fmt(item)}
+          </span>
+        ))}
+        {items.length > 100 && <span className="result-note">…and {items.length - 100} more</span>}
+      </div>
+    );
+  }
   return (
     <ul className="result-list">
       {items.slice(0, 100).map((item, i) => (
@@ -398,6 +467,37 @@ function ListView({ value }: { value: Json }) {
       {items.length > 100 && <li className="result-note">…and {items.length - 100} more items.</li>}
     </ul>
   );
+}
+
+/* ---------------- envelope sections ---------------- */
+
+const META_KEY =
+  /^(success|succeeded|ok|dataset_?id|id|message|msg|status|detail|error|timestamp|created_?at|updated_?at)$/i;
+
+function humanize(key: string): string {
+  const s = key.replace(/_/g, " ").trim();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** Backend envelopes like {success, dataset_id, eda_results: {...}} carry the
+ * real payload under module-specific keys. When every non-meta value is an
+ * object/array, return them as labeled sections to render recursively. */
+function sectionEntries(data: Json): [string, Json][] | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const obj = data as Record<string, Json>;
+  const nonMeta = Object.keys(obj).filter((k) => !META_KEY.test(k));
+  if (!nonMeta.length || nonMeta.length > 12) return null;
+  if (
+    !nonMeta.every((k) => {
+      const x = obj[k];
+      return x !== null && typeof x === "object";
+    })
+  )
+    return null;
+  // Tabular shapes ({columns:[], rows:[]}) are handled by toTable — only split
+  // when at least one section is a plain object.
+  if (!nonMeta.some((k) => !Array.isArray(obj[k]))) return null;
+  return nonMeta.map((k) => [k, obj[k] as Json]);
 }
 
 /* ---------------- top-level ---------------- */
@@ -417,13 +517,34 @@ export function ResultView({ data }: { data: Json }) {
     const table = toTable(data);
     const series = toSeries(data);
     const v = unwrap(data);
+    const sections = sectionEntries(data);
+    const vObj =
+      v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, Json>) : null;
+    // Mixed objects (primitives + nested payloads, e.g. categorical_analysis
+    // columns) render primitives as cards and each nested field recursively.
+    const nested =
+      vObj && !sections
+        ? Object.entries(vObj).filter(([, x]) => x !== null && typeof x === "object")
+        : [];
     return (
       <>
         {table && <DataTable model={table} />}
         {series && <SeriesChart model={series} />}
-        {!table && !series && v && typeof v === "object" && !Array.isArray(v) && (
-          <ScalarCards value={v as Record<string, Json>} />
-        )}
+        {sections?.map(([key, value]) => (
+          <div className="result-section" key={key}>
+            <h4 className="result-section-title">{humanize(key)}</h4>
+            <ResultView data={value} />
+          </div>
+        ))}
+        {!table && !series && vObj && <ScalarCards value={vObj} />}
+        {!table &&
+          !series &&
+          nested.map(([key, value]) => (
+            <div className="result-section" key={key}>
+              <h4 className="result-section-title">{humanize(key)}</h4>
+              <ResultView data={value} />
+            </div>
+          ))}
         {!table && !series && Array.isArray(v) && <ListView value={v} />}
         {!table && !series && (!v || typeof v !== "object") && (
           <p className="result-note">{fmt(v)}</p>

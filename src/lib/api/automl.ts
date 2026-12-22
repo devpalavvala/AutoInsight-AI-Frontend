@@ -88,7 +88,9 @@ export function discoverAutomlOps(doc: OpenApiDoc | undefined): AutomlOps {
       if (m === "POST" && /train/i.test(hay) && /dataset/i.test(path)) {
         ops.train ??= toOp(doc, path, method, op);
       } else if (m === "POST" && /predict/i.test(hay)) {
-        ops.predict ??= toOp(doc, path, method, op);
+        // Prefer the dataset-scoped predict route; the file-upload variant
+        // (/automl/predict) cannot run against stored datasets.
+        if (/dataset/i.test(path) || !ops.predict) ops.predict = toOp(doc, path, method, op);
       } else if (m === "GET" && /models?\/?$/i.test(path) && !/\{[^}]+\}/.test(path)) {
         ops.models ??= toOp(doc, path, method, op);
       }
@@ -198,6 +200,8 @@ export interface CandidateModel {
 export interface TrainingResult {
   taskType: string | null;
   selectedModel: string | null;
+  modelId: string | null;
+  targetColumn: string | null;
   candidates: CandidateModel[];
   metrics: Record<string, number>;
   featureImportance: { name: string; value: number }[];
@@ -277,7 +281,16 @@ function normalizeCandidate(raw: unknown, index: number): CandidateModel {
         }
     }
   }
-  const hp = asRecord(obj["hyperparameters"] ?? obj["params"] ?? obj["best_params"]);
+  const hp = asRecord(
+    obj["hyperparameters"] ?? obj["params"] ?? obj["best_params"] ?? obj["best_parameters"],
+  );
+  // Harvest standalone numeric score fields (e.g. cv_score, rmse) as metrics.
+  for (const [k, v] of Object.entries(obj)) {
+    if (/score|metric|f1|accuracy|rmse|mae|r2|precision|recall/i.test(k)) {
+      const n = num(v);
+      if (n !== null) metrics[k] = n;
+    }
+  }
   return {
     name:
       str(obj["model"] ?? obj["name"] ?? obj["algorithm"] ?? obj["estimator"]) ??
@@ -296,7 +309,13 @@ function normalizeCandidate(raw: unknown, index: number): CandidateModel {
 }
 
 export function normalizeTrainingResult(payload: unknown): TrainingResult {
-  const root = asRecord(payload) ?? {};
+  const outer = asRecord(payload) ?? {};
+  // Backend envelope: {success, dataset_id, automl_results: {...}} — descend
+  // into the module payload before extracting fields.
+  const inner = asRecord(
+    findKey(outer, /automl_?results?|training_?results?|train_?results?|output|payload/i),
+  );
+  const root = inner ?? outer;
   const candidatesRaw =
     findKey(root, /candidates?|models?|results?|leaderboard/i) ??
     (asArray(payload).length ? payload : null);
@@ -304,8 +323,15 @@ export function normalizeTrainingResult(payload: unknown): TrainingResult {
     .map((c, i) => normalizeCandidate(c, i))
     .filter((c) => Object.keys(c.metrics).length > 0 || c.status || c.hyperparameters);
 
+  // Backend returns best_model_metrics; confusion_matrix,
+  // class_labels and classification_report live inside it.
   const metricsRaw =
-    asRecord(root["metrics"] ?? root["best_metrics"] ?? root["evaluation_metrics"]) ?? {};
+    asRecord(
+      root["metrics"] ??
+        root["best_metrics"] ??
+        root["best_model_metrics"] ??
+        root["evaluation_metrics"],
+    ) ?? {};
   const metrics: Record<string, number> = {};
   for (const [k, v] of Object.entries(metricsRaw)) {
     const n = num(v);
@@ -313,18 +339,41 @@ export function normalizeTrainingResult(payload: unknown): TrainingResult {
   }
 
   const selected =
-    str(root["selected_model"] ?? root["best_model"] ?? root["model"] ?? root["chosen_model"]) ??
+    str(
+      root["selected_model"] ??
+        root["best_model"] ??
+        root["model_name"] ??
+        root["model"] ??
+        root["chosen_model"],
+    ) ??
     candidates.find((c) => /success|complete|ok/i.test(c.status))?.name ??
     null;
 
-  const fi = findKey(root, /feature_?importance|impurity|gain/i);
-  const pi = findKey(root, /permutation/i);
-  const cm = toConfusion(findKey(root, /confusion/i) ?? findKey(root, /confusion_matrix/i));
-  const report = asRecord(findKey(root, /classification_?report|class_report/i)) ?? null;
+  // Feature importance may be nested under explainable_ai / xai payloads.
+  const explain = asRecord(findKey(root, /explain|xai|interpret/i));
+  const fi =
+    findKey(root, /feature_?importance|impurity|gain/i) ??
+    (explain ? findKey(explain, /feature_?importance|importance|impurity|gain/i) : undefined);
+  const pi =
+    findKey(root, /permutation/i) ?? (explain ? findKey(explain, /permutation/i) : undefined);
+  const cmRaw =
+    findKey(root, /confusion/i) ??
+    findKey(metricsRaw, /confusion/) ??
+    metricsRaw["confusion_matrix"];
+  const cm = toConfusion(
+    asRecord(cmRaw)
+      ? cmRaw
+      : { matrix: cmRaw, labels: metricsRaw["class_labels"] ?? metricsRaw["labels"] },
+  );
+  const report =
+    asRecord(findKey(root, /classification_?report|class_report/i)) ??
+    asRecord(findKey(metricsRaw, /classification_?report|class_report/i));
 
   return {
     taskType: str(root["task_type"] ?? root["task"] ?? root["problem_type"]),
     selectedModel: selected,
+    modelId: str(root["model_id"] ?? root["id"]),
+    targetColumn: str(root["target_column"] ?? root["target"]),
     candidates,
     metrics,
     featureImportance: toPairs(fi),
