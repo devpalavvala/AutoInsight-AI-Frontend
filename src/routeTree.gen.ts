@@ -16,6 +16,7 @@ import { Route as AssistantRouteImport } from './routes/assistant'
 import { Route as AutomlRouteImport } from './routes/automl'
 import { Route as DatasetsRouteImport } from './routes/datasets'
 import { Route as ForecastingRouteImport } from './routes/forecasting'
+import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as PatternsRouteImport } from './routes/patterns'
 import { Route as RegisterRouteImport } from './routes/register'
@@ -57,6 +58,11 @@ const DatasetsRoute = DatasetsRouteImport.update({
 const ForecastingRoute = ForecastingRouteImport.update({
   id: '/forecasting',
   path: '/forecasting',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InsightsRoute = InsightsRouteImport.update({
+  id: '/insights',
+  path: '/insights',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -103,6 +109,7 @@ export interface FileRoutesByFullPath {
   '/automl': typeof AutomlRoute
   '/datasets': typeof DatasetsRouteWithChildren
   '/forecasting': typeof ForecastingRoute
+  '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/patterns': typeof PatternsRoute
   '/register': typeof RegisterRoute
@@ -119,6 +126,7 @@ export interface FileRoutesByTo {
   '/automl': typeof AutomlRoute
   '/datasets': typeof DatasetsRouteWithChildren
   '/forecasting': typeof ForecastingRoute
+  '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/patterns': typeof PatternsRoute
   '/register': typeof RegisterRoute
@@ -136,6 +144,7 @@ export interface FileRoutesById {
   '/automl': typeof AutomlRoute
   '/datasets': typeof DatasetsRouteWithChildren
   '/forecasting': typeof ForecastingRoute
+  '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/patterns': typeof PatternsRoute
   '/register': typeof RegisterRoute
@@ -154,6 +163,7 @@ export interface FileRouteTypes {
     | '/automl'
     | '/datasets'
     | '/forecasting'
+    | '/insights'
     | '/login'
     | '/patterns'
     | '/register'
@@ -170,6 +180,7 @@ export interface FileRouteTypes {
     | '/automl'
     | '/datasets'
     | '/forecasting'
+    | '/insights'
     | '/login'
     | '/patterns'
     | '/register'
@@ -186,6 +197,7 @@ export interface FileRouteTypes {
     | '/automl'
     | '/datasets'
     | '/forecasting'
+    | '/insights'
     | '/login'
     | '/patterns'
     | '/register'
@@ -203,6 +215,7 @@ export interface RootRouteChildren {
   AutomlRoute: typeof AutomlRoute
   DatasetsRoute: typeof DatasetsRouteWithChildren
   ForecastingRoute: typeof ForecastingRoute
+  InsightsRoute: typeof InsightsRoute
   LoginRoute: typeof LoginRoute
   PatternsRoute: typeof PatternsRoute
   RegisterRoute: typeof RegisterRoute
@@ -260,6 +273,13 @@ declare module '@tanstack/react-router' {
       path: '/forecasting'
       fullPath: '/forecasting'
       preLoaderRoute: typeof ForecastingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/insights': {
+      id: '/insights'
+      path: '/insights'
+      fullPath: '/insights'
+      preLoaderRoute: typeof InsightsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -334,6 +354,7 @@ const rootRouteChildren: RootRouteChildren = {
   AutomlRoute: AutomlRoute,
   DatasetsRoute: DatasetsRouteWithChildren,
   ForecastingRoute: ForecastingRoute,
+  InsightsRoute: InsightsRoute,
   LoginRoute: LoginRoute,
   PatternsRoute: PatternsRoute,
   RegisterRoute: RegisterRoute,

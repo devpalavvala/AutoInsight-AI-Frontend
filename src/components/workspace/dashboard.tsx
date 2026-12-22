@@ -311,8 +311,8 @@ export function Dashboard() {
             <br />
             and get insights you can act on.
           </p>
-          <Link to="/assistant" className="assistant-link">
-            Meet your AI assistant <ArrowRight size={15} />
+          <Link to="/insights" className="assistant-link">
+            Meet your AI Insights <ArrowRight size={15} />
           </Link>
           <div className="insight-foot">
             <span className="status-dot neutral" /> Insights appear after dataset analysis

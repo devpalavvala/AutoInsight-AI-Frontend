@@ -141,7 +141,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                   >
                     <item.icon size={18} />
                     <span className="nav-label">{item.label}</span>
-                    {item.path === "/assistant" && <span className="tiny-badge nav-label">AI</span>}
+                    {item.path === "/insights" && <span className="tiny-badge nav-label">AI</span>}
                   </Link>
                 ))}
             </div>
@@ -154,8 +154,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </span>
             <strong>Your data. More possibilities.</strong>
             <p>Turn complex data into your next big idea.</p>
-            <Link to="/assistant">
-              Explore AI assistant <ArrowUpRight size={14} />
+            <Link to="/insights">
+              Explore AI Insights <ArrowUpRight size={14} />
             </Link>
           </div>
         </div>

@@ -1,12 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { pageHead } from "@/components/workspace/navigation";
-import { AnalystPage } from "@/components/workspace/analyst/analyst-page";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/analyst")({
-  head: () =>
-    pageHead(
-      "AI Analyst",
-      "Conversational dataset analysis powered by your AutoInsight AI backend.",
-    ),
-  component: AnalystPage,
+  beforeLoad: () => {
+    throw redirect({ to: "/insights" });
+  },
 });

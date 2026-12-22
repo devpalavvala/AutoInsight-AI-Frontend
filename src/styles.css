@@ -3379,6 +3379,19 @@ a.activity-item:hover {
   gap: 18px;
   align-items: start;
 }
+.analyst-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.insights-full {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.source-badge {
+  margin-bottom: 8px;
+}
 .session-sidebar {
   position: sticky;
   top: 16px;
