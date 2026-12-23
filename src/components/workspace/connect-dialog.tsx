@@ -49,8 +49,7 @@ export function ConnectDialog({
         <DialogHeader>
           <DialogTitle>Sign in to AutoInsight AI</DialogTitle>
           <DialogDescription>
-            Use your account credentials. Requests are sent through the app's secure connection to
-            your analytics backend.
+            Use your account credentials. Requests are sent through the app's secure connection.
           </DialogDescription>
         </DialogHeader>
         <div className="connection-form">

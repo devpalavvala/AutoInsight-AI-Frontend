@@ -484,7 +484,7 @@ export function AutomlStudio() {
                 <p>
                   Configure the target column and task type, then train. Results — candidate
                   comparison, metrics, confusion matrix and explanations — appear here exactly as
-                  the backend returns them.
+                  they are returned.
                 </p>
               </section>
             ) : null}
@@ -770,7 +770,7 @@ export function AutomlStudio() {
                   ) : (
                     <div className="viz-no-data">
                       <CheckCircle2 size={22} />
-                      <p>The backend returned no prediction rows.</p>
+                      <p>No prediction rows were returned.</p>
                     </div>
                   )}
                 </div>

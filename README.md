@@ -37,29 +37,39 @@ the repository; the Nitro `vercel` preset emits `.vercel/output`.
 
 ## AI Insights workspace
 
-`/insights` combines the former AI Assistant and AI Analyst experiences into
-one page with three modes (the old `/assistant` and `/analyst` routes
-redirect here):
+`/insights` is a single chat workspace (the old `/assistant` and `/analyst`
+routes redirect here). One message area, one input, one Top-K control — each
+question is routed automatically to the appropriate backend capability, and
+every assistant reply carries a source badge:
 
-- **AI Analyst** — persistent conversational chat via
-  `POST /api/v1/chat/datasets/{id}/ask` (JSON body). Sessions, history and
-  deletion are managed through the `/chat/datasets/{id}/sessions*` endpoints.
-  This is the mode for narrative answers and follow-up questions; it reaches
-  the backend's n8n workflow server-side — the frontend never calls n8n.
-- **Dataset evidence** — retrieval-only Q&A via
-  `POST /api/v1/analysis/datasets/{id}/rag/search` (form fields `question`,
-  `top_k`). Renders evidence passages honestly; answer generation stays
-  pending until the backend exposes a generation endpoint.
 - **Query engine** — deterministic analytics via
   `POST /api/v1/analysis/datasets/{id}/query` (form fields `question`,
-  `top_k` — never JSON). Use it for counts, column lists, missing values,
-  duplicates, unique values, aggregations, correlations and group-bys. The
-  backend detects intent itself; questions it does not recognize fall back to
-  RAG internally and the UI labels the result "RAG fallback". A 400 means the
-  question is unsupported or invalid (e.g. filtered queries).
+  `top_k` — never JSON). Used for counts, column lists, missing values,
+  duplicates, unique values, aggregations, correlations and group-bys. This
+  is **not SQL**: no arbitrary filters, joins or expressions. If the engine
+  cannot recognize a question it falls back to RAG internally and the reply
+  is labelled "Query engine — RAG fallback".
+- **RAG evidence** — retrieval-only via
+  `POST /api/v1/analysis/datasets/{id}/rag/search` (form fields `question`,
+  `top_k`). Used for explicit evidence/source/passage requests. It returns
+  passages, not generated answers.
+- **AI Analyst** — conversational, session-backed answers via
+  `POST /api/v1/chat/datasets/{id}/ask` (JSON body) plus the
+  `/chat/datasets/{id}/sessions*` history endpoints. Used for summaries,
+  explanations, trends, "why" questions and follow-ups. It reaches the
+  backend's n8n workflow server-side — the frontend never calls n8n.
 
-The dataset index panel (index/reindex/status/remove) manages the backend's
-Pinecone knowledge index through `/rag/*` endpoints.
+Routing is a lightweight frontend heuristic (evidence phrasing → RAG,
+measurable analytical phrasing → query engine, everything else → Analyst).
+It is not a second query engine: the backend still detects intent itself.
+Precise analytical phrasing gives the most reliable results; ambiguous
+questions default to the Analyst. Deterministic query answers offer an
+"Explain this result" action that continues in the Analyst conversation.
+
+The sidebar shows saved AI Analyst conversations (create/select/delete,
+paginated history) and the dataset index panel (index/reindex/status/remove
+via `/rag/*` endpoints). Only Analyst turns are persisted server-side;
+evidence and query answers are computed on demand.
 
 ## Security notes
 

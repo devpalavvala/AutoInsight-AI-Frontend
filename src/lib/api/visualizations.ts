@@ -31,7 +31,9 @@ export interface VizItem {
   /** data: URL when the backend returned a base64 chart image. */
   image: string | null;
   imageMime: string | null;
-  /** Structured payload for interactive Recharts rendering. */
+  /** Plotly figure payload ({data, layout}) returned by the backend. */
+  figure: { data?: unknown[]; layout?: Record<string, unknown> } | null;
+  /** Structured payload for interactive rendering. */
   data: unknown;
   /** Original backend object, for metadata-only fallbacks. */
   raw: unknown;
@@ -81,6 +83,7 @@ function detectImage(obj: Record<string, unknown>): { url: string; mime: string 
 }
 
 const DATA_KEYS = ["data", "chart_data", "plot_data", "series", "values", "result", "payload"];
+const FIGURE_KEYS = ["figure", "plotly", "plotly_figure", "chart"];
 const META_KEYS = new Set([
   "id",
   "title",
@@ -99,6 +102,15 @@ const META_KEYS = new Set([
   "svg_base64",
   "mime",
   "format",
+  "figure",
+  "plotly",
+  "plotly_figure",
+  "chart",
+  "renderer",
+  "sampled",
+  "sample_size",
+  "x_column",
+  "y_column",
 ]);
 
 function normalizeItem(raw: unknown, index: number, source: VizEndpointKey): VizItem | null {
@@ -114,6 +126,20 @@ function normalizeItem(raw: unknown, index: number, source: VizEndpointKey): Viz
   ).toLowerCase();
   const description = pickString(obj, ["description", "caption", "summary"]);
 
+  // Plotly figure payload ({data, layout}) — the backend's chart contract.
+  let figure: VizItem["figure"] = null;
+  for (const k of FIGURE_KEYS) {
+    const candidate = asRecord(obj[k]);
+    if (candidate && (Array.isArray(candidate["data"]) || asRecord(candidate["layout"]))) {
+      const fig: { data?: unknown[]; layout?: Record<string, unknown> } = {};
+      if (Array.isArray(candidate["data"])) fig.data = candidate["data"];
+      const layout = asRecord(candidate["layout"]);
+      if (layout) fig.layout = layout;
+      figure = fig;
+      break;
+    }
+  }
+
   // Structured data: prefer an explicit data field, otherwise the object
   // itself minus metadata keys (still real backend fields).
   let data: unknown = null;
@@ -123,7 +149,7 @@ function normalizeItem(raw: unknown, index: number, source: VizEndpointKey): Viz
       break;
     }
   }
-  if (data === null && !image) {
+  if (data === null && !image && !figure) {
     const rest = Object.fromEntries(Object.entries(obj).filter(([k]) => !META_KEYS.has(k)));
     if (Object.keys(rest).length) data = rest;
   }
@@ -136,6 +162,7 @@ function normalizeItem(raw: unknown, index: number, source: VizEndpointKey): Viz
     description,
     image: image?.url ?? null,
     imageMime: image?.mime ?? null,
+    figure,
     data,
     raw,
     source,
@@ -147,14 +174,24 @@ function unwrapItems(payload: unknown): unknown[] {
   for (let i = 0; i < 4; i++) {
     const obj = asRecord(current);
     if (!obj) break;
-    const key = Object.keys(obj).find((k) =>
-      /visuali[sz]ations|charts|plots|items|data|results|payload/i.test(k),
+    const keys = Object.keys(obj);
+    // Prefer a key holding the chart array itself (e.g. visualization_results.charts).
+    const arrKey = keys.find(
+      (k) =>
+        /charts?|visuali[sz]ations|plots|items|results?|payload|data/i.test(k) &&
+        Array.isArray(obj[k]),
     );
-    if (key && Object.keys(obj).length <= 4) {
-      current = obj[key];
+    if (arrKey) {
+      current = obj[arrKey];
       continue;
     }
-    break;
+    // Otherwise descend one level into a container object
+    // (e.g. {visualization_results: {charts: [...]}}).
+    const objKey = keys.find(
+      (k) => /visuali[sz]ation|results?|payload|data|charts?/i.test(k) && asRecord(obj[k]) !== null,
+    );
+    if (!objKey) break;
+    current = obj[objKey];
   }
   return Array.isArray(current) ? current : current == null ? [] : [current];
 }

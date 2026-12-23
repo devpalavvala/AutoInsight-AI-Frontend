@@ -247,7 +247,7 @@ export function AnalysisWorkspace() {
             <p>
               {configured
                 ? "Reading /openapi.json to discover the analysis endpoints your FastAPI service supports."
-                : "Analysis results come only from your existing backend — nothing is simulated."}
+                : "Analysis results come only from the connected service — nothing is simulated."}
             </p>
             {!configured && (
               <button className="primary-button" onClick={() => setConnectOpen(true)}>
@@ -276,7 +276,7 @@ export function AnalysisWorkspace() {
             <h2>No datasets available</h2>
             <p>
               {doc
-                ? "The schema exposes no dataset list endpoint we can read, or it returned no datasets. Upload or register a dataset through your existing backend first."
+                ? "The schema exposes no dataset list endpoint we can read, or it returned no datasets. Upload a dataset to get started."
                 : "Waiting for schema."}
             </p>
           </section>
@@ -330,9 +330,8 @@ export function AnalysisWorkspace() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Results are produced by your existing FastAPI backend via its OpenAPI-documented
-          endpoints. Cleaning previews describe computed results — they do not modify stored data
-          unless the backend endpoint explicitly persists changes.
+          Results are produced by the analytics service. Cleaning previews describe computed results
+          — they do not modify stored data unless a change is explicitly saved.
         </span>
       </div>
 

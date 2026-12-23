@@ -35,6 +35,7 @@ import {
 import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
+import { PlotlyFigure } from "./plotly-figure";
 import { useRefreshOnActivate } from "../use-activate-refresh";
 import { EndpointError, ResultView } from "../analysis/result-view";
 import {
@@ -114,10 +115,16 @@ function downloadJson(data: unknown, filename: string) {
 }
 
 function downloadChartPng(container: HTMLElement | null, filename: string) {
-  const svg = container?.querySelector("svg");
+  // Prefer Plotly's main plot SVG — modebar icons are <svg> too and may appear
+  // earlier in DOM order. Falls back to the first SVG (e.g. Recharts output).
+  const svg = container?.querySelector(".main-svg") ?? container?.querySelector("svg");
   if (!svg) return;
   const rect = svg.getBoundingClientRect();
-  const xml = new XMLSerializer().serializeToString(svg);
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("width", String(Math.max(1, rect.width)));
+  clone.setAttribute("height", String(Math.max(1, rect.height)));
+  const xml = new XMLSerializer().serializeToString(clone);
   const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const img = new Image();
@@ -147,7 +154,7 @@ function downloadChartPng(container: HTMLElement | null, filename: string) {
 function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) => void }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const filename = `${item.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "chart"}`;
-  const canDownload = !!item.image || !!item.data;
+  const canDownload = !!item.image || !!item.figure || !!item.data;
 
   return (
     <section className="panel viz-card" aria-label={item.title}>
@@ -173,7 +180,10 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
             disabled={!canDownload}
             onClick={() => {
               if (item.image) downloadDataUrl(item.image, filename);
-              else downloadChartPng(bodyRef.current, filename);
+              else if (bodyRef.current?.querySelector("svg"))
+                downloadChartPng(bodyRef.current, filename);
+              else if (item.data !== null && item.data !== undefined)
+                downloadJson(item.data, filename);
             }}
           >
             <Download size={15} />
@@ -182,7 +192,9 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
       </header>
       {item.description && <p className="viz-description">{item.description}</p>}
       <div className="viz-card-body" ref={bodyRef}>
-        {item.image ? (
+        {item.figure ? (
+          <PlotlyFigure figure={item.figure} />
+        ) : item.image ? (
           <img src={item.image} alt={item.title} className="viz-image" />
         ) : item.data !== null && item.data !== undefined ? (
           <ResultView data={item.data} />
@@ -190,7 +202,7 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
           <div className="viz-no-data">
             <ImageIcon size={22} />
             <p>
-              The backend returned metadata for this visualization without plottable data or an
+              The service returned metadata for this visualization without plottable data or an
               image.
             </p>
           </div>
@@ -266,27 +278,64 @@ export function VisualizationStudio() {
     [vizData],
   );
 
-  // Auxiliary endpoint payloads become analytics cards.
+  // Auxiliary endpoint payloads become analytics cards. The
+  // /visualizations response also embeds analysis sections
+  // (numerical_analysis, distribution_analysis, outlier_analysis) —
+  // surface them as cards so they are not swallowed by chart normalization.
   const auxItems = useMemo<VizItem[]>(() => {
     const items: VizItem[] = [];
-    (["eda", "statistics", "patterns"] as VizEndpointKey[]).forEach((key) => {
-      const q = byKey[key];
-      if (q?.isSuccess && q.data !== undefined && q.data !== null) {
+    (Object.keys(VIZ_ENDPOINTS) as VizEndpointKey[])
+      .filter((key) => key !== "visualizations")
+      .forEach((key) => {
+        const q = byKey[key];
+        if (q?.isSuccess && q.data !== undefined && q.data !== null) {
+          items.push({
+            id: `${key}-summary`,
+            title: `${VIZ_ENDPOINT_LABELS[key]} — dataset summary`,
+            type: key,
+            description: "Structured result from the analytics engine.",
+            image: null,
+            imageMime: null,
+            figure: null,
+            data: q.data,
+            raw: q.data,
+            source: key,
+          });
+        }
+      });
+    const vizResult =
+      vizData && typeof vizData === "object" && !Array.isArray(vizData)
+        ? ((vizData as Record<string, unknown>)["visualization_results"] ?? vizData)
+        : null;
+    const vr =
+      vizResult && typeof vizResult === "object" && !Array.isArray(vizResult)
+        ? (vizResult as Record<string, unknown>)
+        : null;
+    if (vr) {
+      for (const key of [
+        "numerical_analysis",
+        "distribution_analysis",
+        "outlier_analysis",
+        "analysis_summary",
+      ]) {
+        const value = vr[key];
+        if (value === undefined || value === null) continue;
         items.push({
-          id: `${key}-summary`,
-          title: `${VIZ_ENDPOINT_LABELS[key]} — dataset summary`,
-          type: key,
-          description: "Structured result from the backend analytics engine.",
+          id: `viz-${key}`,
+          title: typeLabel(key.replace(/_/g, " ")),
+          type: "analytics",
+          description: "Analysis section returned by the visualization engine.",
           image: null,
           imageMime: null,
-          data: q.data,
-          raw: q.data,
-          source: key,
+          figure: null,
+          data: value,
+          raw: value,
+          source: "visualizations",
         });
       }
-    });
+    }
     return items;
-  }, [byKey]);
+  }, [byKey, vizData]);
 
   const allItems = useMemo(() => [...vizItems, ...auxItems], [vizItems, auxItems]);
 
@@ -496,7 +545,7 @@ export function VisualizationStudio() {
             title={configured ? "Inspecting your API schema…" : "Sign in to begin"}
             body={
               configured
-                ? "Reading /openapi.json to verify the visualization endpoints your backend supports."
+                ? "Checking which visualization features are available."
                 : "Charts are generated by your existing FastAPI analytics engine — nothing is simulated."
             }
             action={
@@ -522,13 +571,13 @@ export function VisualizationStudio() {
           <EmptyState
             icon={<Database size={30} />}
             title="No datasets available"
-            body="The schema exposes no readable dataset list, or it returned no datasets. Register a dataset through your existing backend first."
+            body="The schema exposes no readable dataset list, or it returned no datasets. Upload a dataset to get started."
           />
         ) : !runActive ? (
           <EmptyState
             icon={<BarChart3 size={30} />}
             title={`Ready to visualize “${datasets.find((d) => d.id === selectedDataset)?.label ?? selectedDataset}”`}
-            body="Requests the backend's visualization, EDA, statistics and pattern endpoints for the selected dataset."
+            body="Requests visualization, EDA, statistics and pattern analysis for the selected dataset."
             action={
               <button className="primary-button" onClick={runAnalysis}>
                 <Play size={16} /> Generate visualizations
@@ -550,7 +599,7 @@ export function VisualizationStudio() {
                 ? "Every supported endpoint returned an error — see details below."
                 : displayItems.length
                   ? "No items match the selected category or chart type."
-                  : "The backend completed without returning visualizations or analytics payloads for this dataset."
+                  : "The analysis completed without returning visualizations or results for this dataset."
             }
           />
         ) : (
@@ -586,9 +635,9 @@ export function VisualizationStudio() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Charts are rendered from actual backend responses. Base64 chart images are displayed as
-          images; structured payloads are plotted interactively with Recharts. Customization options
-          not exposed by your API are intentionally unavailable.
+          Charts are rendered from actual analysis results. Plotly figures are displayed
+          interactively; embedded images and structured analytics sections render as images and
+          tables. Customization options not exposed by your API are intentionally unavailable.
         </span>
       </div>
 
@@ -635,7 +684,9 @@ export function VisualizationStudio() {
               </div>
             </header>
             <div className="viz-expanded-body" ref={modalBodyRef}>
-              {expanded.image ? (
+              {expanded.figure ? (
+                <PlotlyFigure figure={expanded.figure} height={560} />
+              ) : expanded.image ? (
                 <img src={expanded.image} alt={expanded.title} />
               ) : expanded.data !== null && expanded.data !== undefined ? (
                 <ResultView data={expanded.data} />
@@ -655,7 +706,7 @@ export function VisualizationStudio() {
                     downloadJson(expanded.data, filename);
                   }
                 }}
-                disabled={!expanded.image && expanded.data == null}
+                disabled={!expanded.image && !expanded.figure && expanded.data == null}
               >
                 <Download size={15} /> Download
               </button>

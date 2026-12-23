@@ -152,8 +152,7 @@ const tools = {
     icon: ChartColumnIncreasing,
     tabs: ["Distribution", "Scatter plot", "Correlation", "Box plot", "Categories"],
     empty: "Make your data visible",
-    detail:
-      "Charts will use actual visualization data from your backend. Select a dataset to get started.",
+    detail: "Charts will use actual data from your dataset. Select a dataset to get started.",
   },
   patterns: {
     label: "FIND THE UNEXPECTED",
@@ -199,8 +198,7 @@ const tools = {
     icon: FileText,
     tabs: ["Saved reports", "Generate report"],
     empty: "Your findings, beautifully packaged",
-    detail:
-      "Generate PDF, Excel and HTML reports through your existing backend, with authenticated downloads.",
+    detail: "Generate PDF, Excel and HTML reports, with authenticated downloads.",
   },
 };
 export type Tool = keyof typeof tools;
@@ -244,7 +242,7 @@ export function ToolPage({ tool }: { tool: Tool }) {
           Explore datasets <ArrowRight size={16} />
         </Link>
         <span className="empty-caption">
-          <LockKeyhole size={13} /> Available after backend connection
+          <LockKeyhole size={13} /> Available after sign-in
         </span>
       </section>
       <div className="tool-info">
@@ -285,7 +283,7 @@ export function AssistantPage() {
           <p>
             Your dataset-aware thinking partner.
             <br />
-            Grounded in your data, powered by your existing AI backend.
+            Grounded in your data, powered by AI.
           </p>
           <div className="suggestion-grid">
             {[
@@ -444,8 +442,8 @@ export function AuthPage({ register = false }: { register?: boolean }) {
         </div>
         {register && (
           <p className="verification-note">
-            If your existing backend requires email verification, confirm your email using the link
-            it sends before signing in.
+            If your account requires email verification, confirm your email using the link it sends
+            before signing in.
           </p>
         )}
         <p className="auth-switch">

@@ -121,8 +121,8 @@ export function PatternsPage() {
             {datasets.find((d) => d.id === selectedDataset)?.label ?? selectedDataset}”
           </h2>
           <p>
-            Runs the backend's pattern detection engine: clustering, anomaly detection, statistical
-            outliers, feature relationships, trends and insights.
+            Runs pattern detection: clustering, anomaly detection, statistical outliers, feature
+            relationships, trends and insights.
           </p>
           <button className="primary-button" onClick={runAnalysis}>
             <Play size={16} /> Detect patterns
@@ -159,8 +159,8 @@ export function PatternsPage() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Results come from your existing FastAPI backend — clusters, anomalies, outliers,
-          relationships, trends and generated insights are rendered exactly as returned.
+          Results come from the analytics engine — clusters, anomalies, outliers, relationships,
+          trends and generated insights are rendered exactly as returned.
         </span>
       </div>
 

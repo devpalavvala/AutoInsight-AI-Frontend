@@ -326,8 +326,8 @@ export function DatasetsPage() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Files are validated and stored by your backend (maximum 25 MB, CSV/XLSX/JSON). The list
-          shows records returned by the API.
+          Files are validated and stored securely (maximum 25 MB, CSV/XLSX/JSON). The list shows
+          records returned by the API.
         </span>
       </div>
 

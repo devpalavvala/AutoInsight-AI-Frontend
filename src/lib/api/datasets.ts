@@ -35,7 +35,7 @@ function asRecord(v: unknown): Record<string, unknown> | null {
 /** FastAPI may return a {success:false,detail} error or a bare payload. */
 function unwrap(payload: unknown): Record<string, unknown> {
   const obj = asRecord(payload);
-  if (!obj) throw new Error("Unexpected response from the backend.");
+  if (!obj) throw new Error("Unexpected response from the service.");
   if (obj["success"] === false) {
     const detail = obj["detail"] ?? obj["message"] ?? "Request failed.";
     throw new Error(typeof detail === "string" ? detail : "Request failed.");

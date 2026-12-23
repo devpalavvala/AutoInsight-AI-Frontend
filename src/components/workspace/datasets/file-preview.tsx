@@ -30,7 +30,7 @@ export function FilePreview({ file }: { file: File | null }) {
   if (failed)
     return (
       <p className="dataset-preview-note">
-        Preview isn’t available for this file type — the backend will show rows after upload.
+        Preview isn’t available for this file type — rows will appear after upload.
       </p>
     );
   if (!preview) return null;

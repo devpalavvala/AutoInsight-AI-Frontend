@@ -577,7 +577,7 @@ export function ForecastStudio() {
                       <ForecastChart data={result} />
                       <p className="result-note">
                         <TrendingUp size={11} /> Solid line: historical observations · Dashed line:
-                        predictions. Intervals shown only when returned by the backend.
+                        predictions. Intervals shown only when available.
                       </p>
                     </div>
                   </section>
@@ -722,7 +722,7 @@ export function ForecastStudio() {
         <Info size={16} />
         <span>
           Forecasts are produced by your forecasting engine. Prediction intervals, model details and
-          metrics appear only when the backend returns them.
+          metrics appear only when available.
         </span>
       </div>
 

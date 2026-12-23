@@ -7,21 +7,18 @@ import {
   Check,
   Copy,
   Database,
-  Eraser,
-  FileSearch,
   History,
   Info,
   Loader2,
   MessageSquarePlus,
   PlugZap,
   RefreshCw,
-  Search,
   Send,
   Sparkles,
   Trash2,
   User,
 } from "lucide-react";
-import { getApiConfig } from "@/lib/api/client";
+import { ApiError, getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
@@ -80,43 +77,56 @@ import { assistantService } from "@/lib/api/assistant";
 import { renderMarkdown } from "@/lib/markdown";
 import { useRefreshOnActivate } from "../use-activate-refresh";
 
-/* ---------- shared types ---------- */
+/* ---------- routing ---------- */
 
-type Mode = "analyst" | "evidence" | "query";
+type Engine = "query" | "rag" | "analyst";
 
-const MODES: { key: Mode; label: string; hint: string }[] = [
-  {
-    key: "analyst",
-    label: "AI Analyst",
-    hint: "Conversational answers via the backend AI pipeline",
-  },
-  { key: "evidence", label: "Dataset evidence", hint: "Retrieved passages from the vector index" },
-  { key: "query", label: "Query engine", hint: "Deterministic dataset analytics" },
-];
+// Lightweight routing hints only — the backend remains the source of truth
+// for intent detection. Order matters: explicit evidence requests first,
+// measurable analytical phrasing second, everything else goes to the
+// conversational Analyst (which also covers ambiguous follow-ups).
+const EVIDENCE_RE =
+  /\b(find|show|retrieve|quote|list|give)\b[^?]*\b(evidence|passages|sources|chunks|excerpts?)\b|\bwhere does\b[^?]*\b(say|mention|describe|state|contain)\b|\bwhich chunks?\b|\bsupporting (evidence|passages|sources|quotes?)\b|\bevidence (for|supporting|about)\b/i;
 
-const SUGGESTED_ANALYST = [
-  "Summarize this dataset and its key columns",
-  "What are the main trends in the data?",
-  "Which columns have the strongest relationships?",
-  "Are there any data quality issues I should know about?",
-];
+const QUERY_RE =
+  /\bhow many\b|\bnumber of\b|\bcount of\b|\btotal\b[^?]*\b(rows|records|columns|cells)\b|\b(rows|records)\b[^?]*\btotal\b|\blist\s+(the\s+)?columns?\b|\bcolumn names?\b|\boverview\b|\bmissing\b|\bnulls?\b|\bempty cells?\b|\bduplicates?\b|\bduplicated\b|\bunique\b|\bdistinct\b|\baverage\b|\bmean\b|\bmedian\b|\bstandard deviation\b|\bstd\b|\bcorrelation\b|\bcorrelated\b|\bgroup(ed)?\s+by\b|\bper\s+\w+\b|\b(sum|total)\b[^?]*\b(of|for|in)\b|\b(maximum|minimum|max|min|highest|lowest|largest|smallest)\b[^?]*\b(of|for|in|is|are|was|were)?\b/i;
 
-const SUGGESTED_EVIDENCE = [
-  "Summarize the columns and data types in this dataset",
-  "What are the most common values in each column?",
-  "Are there missing values or duplicates?",
-  "What trends or patterns appear in the data?",
-];
+function routeQuestion(question: string): { engine: Engine; reason: string } {
+  const q = question.trim();
+  if (EVIDENCE_RE.test(q)) {
+    return { engine: "rag", reason: "explicit request for evidence or sources" };
+  }
+  if (QUERY_RE.test(q)) {
+    return { engine: "query", reason: "measurable analytical phrasing" };
+  }
+  return { engine: "analyst", reason: "conversational or narrative question" };
+}
 
-const SUGGESTED_QUERY = [
-  "How many rows are in this dataset?",
-  "List the columns",
-  "How many missing values are there?",
-  "What is the overview of this dataset?",
-];
+const SOURCE_LABELS: Record<string, string> = {
+  analyst: "AI Analyst",
+  rag: "RAG evidence",
+  query: "Query engine",
+  "query-rag": "Query engine — RAG fallback",
+};
 
-function clampTopK(raw: string): number {
-  return Math.min(20, Math.max(1, parseInt(raw, 10) || 5));
+function clampTopK(raw: string, max: number): number {
+  return Math.min(max, Math.max(1, parseInt(raw, 10) || 5));
+}
+
+/* ---------- unified message model ---------- */
+
+interface InsightMsg {
+  id: string;
+  role: "user" | "assistant";
+  text?: string | null;
+  /** Original user question this answer responds to. */
+  question?: string;
+  source?: keyof typeof SOURCE_LABELS;
+  routeReason?: string;
+  query?: QueryAnswer;
+  evidence?: Evidence[];
+  pendingReason?: string | null;
+  error?: string;
 }
 
 /* ---------- dataset index panel ---------- */
@@ -235,7 +245,7 @@ function KnowledgePanel({ datasetId }: { datasetId: string }) {
   );
 }
 
-/* ---------- analyst: session sidebar ---------- */
+/* ---------- session sidebar ---------- */
 
 function SessionSidebar({
   datasetId,
@@ -270,7 +280,7 @@ function SessionSidebar({
   });
 
   return (
-    <aside className="panel session-sidebar">
+    <section className="panel session-sidebar">
       <div className="session-sidebar-head">
         <span className="session-sidebar-title">
           <History size={14} /> Conversations
@@ -327,8 +337,8 @@ function SessionSidebar({
           <DialogHeader>
             <DialogTitle>Delete conversation?</DialogTitle>
             <DialogDescription>
-              “{pendingDelete?.title}” and all of its messages will be permanently deleted from the
-              backend. This cannot be undone.
+              “{pendingDelete?.title}” and all of its messages will be permanently deleted. This
+              cannot be undone.
             </DialogDescription>
           </DialogHeader>
           <div className="generated-actions">
@@ -357,7 +367,7 @@ function SessionSidebar({
           )}
         </DialogContent>
       </Dialog>
-    </aside>
+    </section>
   );
 }
 
@@ -426,289 +436,17 @@ function ChatInputBar({
   );
 }
 
-/* ---------- analyst mode ---------- */
-
-interface AnalystMsg {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-}
-
-function turnsToMessages(turns: HistoryTurn[]): AnalystMsg[] {
-  const msgs: AnalystMsg[] = [];
-  for (const t of turns) {
-    if (t.question) msgs.push({ id: `${t.id}-q`, role: "user", text: t.question });
-    if (t.reply) msgs.push({ id: `${t.id}-a`, role: "assistant", text: t.reply });
+function errorText(error: unknown, fallback: string): string {
+  const base = error instanceof Error ? error.message : fallback;
+  // A 400 from the query engine means the question was unsupported — nudge
+  // the user toward rephrasing or the conversational analyst.
+  if (error instanceof ApiError && error.status === 400) {
+    return `${base} — try rephrasing, or ask the AI Analyst for a narrative answer.`;
   }
-  return msgs;
+  return base;
 }
 
-function AnalystMessage({ msg }: { msg: AnalystMsg }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className={`analyst-msg ${msg.role}`}>
-      <div className="chat-avatar">
-        {msg.role === "user" ? <User size={15} /> : <Bot size={15} />}
-      </div>
-      <div className="analyst-bubble">
-        {msg.role === "assistant" ? (
-          <>
-            <SourceBadge label="AI Analyst" />
-            <div
-              className="md-answer"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
-            />
-          </>
-        ) : (
-          <p>{msg.text}</p>
-        )}
-        {msg.role === "assistant" && (
-          <button
-            className="icon-button copy-msg"
-            aria-label="Copy response"
-            onClick={() => {
-              navigator.clipboard?.writeText(msg.text).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              });
-            }}
-          >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function AnalystChat({
-  datasetId,
-  configured,
-  sessionId,
-  setSessionId,
-}: {
-  datasetId: string;
-  configured: boolean;
-  sessionId: string | null;
-  setSessionId: (id: string | null) => void;
-}) {
-  const queryClient = useQueryClient();
-  const [messages, setMessages] = useState<AnalystMsg[]>([]);
-  const [input, setInput] = useState("");
-  const [topK, setTopK] = useState("5");
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [historyError, setHistoryError] = useState("");
-  const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const sendingRef = useRef(false);
-  const msgId = useRef(0);
-
-  // Reset conversation state whenever the dataset changes.
-  useEffect(() => {
-    setSessionId(null);
-    setMessages([]);
-    setNextBeforeId(null);
-    setHistoryError("");
-  }, [datasetId, setSessionId]);
-
-  // Auto-scroll to newest message.
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, loadingHistory]);
-
-  const loadHistory = async (sid: string, beforeId?: string, prepend = false) => {
-    const page = await getHistory(datasetId, sid, { limit: 30, beforeId });
-    const msgs = turnsToMessages(page.turns);
-    setMessages((m) => (prepend ? [...msgs, ...m] : msgs));
-    setNextBeforeId(page.nextBeforeId);
-    return msgs.length;
-  };
-
-  const selectSession = async (s: ChatSession) => {
-    if (sendingRef.current || s.id === sessionId) return;
-    setSessionId(s.id);
-    setLoadingHistory(true);
-    setHistoryError("");
-    try {
-      await loadHistory(s.id);
-    } catch (e) {
-      setHistoryError(e instanceof Error ? e.message : "Unable to load conversation.");
-      setSessionId(null);
-      setMessages([]);
-      setNextBeforeId(null);
-    } finally {
-      setLoadingHistory(false);
-    }
-  };
-
-  const newConversation = () => {
-    setSessionId(null);
-    setMessages([]);
-    setNextBeforeId(null);
-    setHistoryError("");
-  };
-
-  const askMutation = useMutation({
-    mutationFn: ({ question, sid, k }: { question: string; sid: string | null; k: number }) =>
-      askDataset(datasetId, question, { sessionId: sid, topK: k }),
-    onSuccess: (result) => {
-      setMessages((m) => [
-        ...m,
-        { id: `a-${++msgId.current}`, role: "assistant", text: result.reply },
-      ]);
-      setSessionId(result.sessionId);
-      queryClient.invalidateQueries({ queryKey: ["chat-sessions", datasetId] });
-    },
-    onError: (error, vars) => {
-      const message = error instanceof Error ? error.message : "Request failed.";
-      // A stale/deleted session id 404s — retry once as a fresh conversation
-      // instead of leaving every subsequent message broken.
-      if (vars.sid && /session not found/i.test(message)) {
-        setSessionId(null);
-        setNextBeforeId(null);
-        askMutation.mutate({ question: vars.question, sid: null, k: vars.k });
-        return;
-      }
-      setMessages((m) => [
-        ...m,
-        {
-          id: `err-${++msgId.current}`,
-          role: "assistant",
-          text: `⚠️ ${message} Your question was not resent — you can try again.`,
-        },
-      ]);
-    },
-    onSettled: () => {
-      sendingRef.current = false;
-    },
-  });
-
-  const send = (question: string) => {
-    const q = question.trim();
-    if (!q || askMutation.isPending || sendingRef.current) return;
-    const k = clampTopK(topK);
-    sendingRef.current = true;
-    setMessages((m) => [...m, { id: `u-${++msgId.current}`, role: "user", text: q }]);
-    setInput("");
-    askMutation.mutate({ question: q, sid: sessionId, k });
-  };
-
-  const loadOlder = async () => {
-    if (!sessionId || !nextBeforeId || loadingOlder) return;
-    setLoadingOlder(true);
-    try {
-      await loadHistory(sessionId, nextBeforeId, true);
-    } catch {
-      /* keep existing messages */
-    } finally {
-      setLoadingOlder(false);
-    }
-  };
-
-  return (
-    <>
-      <SessionSidebar
-        datasetId={datasetId}
-        activeId={sessionId}
-        onSelect={selectSession}
-        onNew={newConversation}
-      />
-      <section className="panel chat-panel analyst-chat">
-        <header className="endpoint-head">
-          <div>
-            <SourceBadge label="AI Analyst" />
-            <h3 className="endpoint-title">{sessionId ? "Conversation" : "New conversation"}</h3>
-          </div>
-          <button
-            className="secondary-button"
-            onClick={newConversation}
-            disabled={!sessionId && !messages.length}
-          >
-            <MessageSquarePlus size={15} /> New conversation
-          </button>
-        </header>
-
-        <div className="chat-messages analyst-messages" aria-live="polite">
-          {loadingHistory ? (
-            <div className="endpoint-loading">
-              <Loader2 size={18} className="spin" /> Loading conversation…
-            </div>
-          ) : (
-            <>
-              {nextBeforeId && (
-                <button
-                  className="secondary-button load-older"
-                  onClick={loadOlder}
-                  disabled={loadingOlder}
-                >
-                  {loadingOlder ? <Loader2 size={14} className="spin" /> : <History size={14} />}
-                  Load earlier messages
-                </button>
-              )}
-              {historyError && <p className="result-error">{historyError}</p>}
-              {messages.length === 0 && !historyError && (
-                <div className="chat-empty">
-                  <Bot size={28} />
-                  <p>
-                    Ask anything about this dataset — the analyst answers using your backend's AI
-                    pipeline.
-                  </p>
-                  <div className="suggested-questions">
-                    {SUGGESTED_ANALYST.map((q) => (
-                      <button key={q} className="suggested-chip" onClick={() => send(q)}>
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {messages.map((m) => (
-                <AnalystMessage key={m.id} msg={m} />
-              ))}
-              {askMutation.isPending && (
-                <div className="analyst-msg assistant">
-                  <div className="chat-avatar">
-                    <Bot size={15} />
-                  </div>
-                  <div className="analyst-bubble">
-                    <p className="result-note">
-                      <Loader2 size={12} className="spin" /> Analyzing…
-                    </p>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        <ChatInputBar
-          topK={topK}
-          setTopK={setTopK}
-          input={input}
-          setInput={setInput}
-          pending={askMutation.isPending}
-          disabled={!configured}
-          placeholder="Ask the analyst about this dataset…"
-          onSubmit={() => send(input)}
-        />
-      </section>
-    </>
-  );
-}
-
-/* ---------- evidence mode ---------- */
-
-interface EvidenceMsg {
-  id: string;
-  role: "user" | "assistant";
-  question: string;
-  answerText: string | null;
-  pendingReason: string | null;
-  evidence: Evidence[];
-  error?: string;
-}
+/* ---------- evidence cards ---------- */
 
 function EvidenceCard({ e, index }: { e: Evidence; index: number }) {
   const [copied, setCopied] = useState(false);
@@ -745,201 +483,7 @@ function EvidenceCard({ e, index }: { e: Evidence; index: number }) {
   );
 }
 
-function EvidenceChat({ datasetId, configured }: { datasetId: string; configured: boolean }) {
-  const [messages, setMessages] = useState<EvidenceMsg[]>([]);
-  const [input, setInput] = useState("");
-  const [topK, setTopK] = useState("5");
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const idRef = useRef(0);
-
-  useEffect(() => {
-    setMessages([]);
-  }, [datasetId]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
-
-  const ask = useMutation({
-    mutationFn: async ({ question, k }: { question: string; k: number }) => {
-      const raw = await searchDataset(datasetId, question, k);
-      const evidence = normalizeEvidence(raw);
-      const answer = await assistantService.answer(question, evidence);
-      return { evidence, answer };
-    },
-    onSuccess: (data, vars) => {
-      setMessages((m) => [
-        ...m,
-        {
-          id: `a-${++idRef.current}`,
-          role: "assistant",
-          question: vars.question,
-          answerText: data.answer.text,
-          pendingReason: data.answer.pendingReason ?? null,
-          evidence: data.evidence,
-        },
-      ]);
-    },
-    onError: (error, vars) => {
-      setMessages((m) => [
-        ...m,
-        {
-          id: `a-${++idRef.current}`,
-          role: "assistant",
-          question: vars.question,
-          answerText: null,
-          pendingReason: null,
-          evidence: [],
-          error: error instanceof Error ? error.message : "Search failed",
-        },
-      ]);
-    },
-  });
-
-  const send = (question: string) => {
-    const q = question.trim();
-    if (!q || ask.isPending) return;
-    const k = clampTopK(topK);
-    setMessages((m) => [
-      ...m,
-      {
-        id: `u-${++idRef.current}`,
-        role: "user",
-        question: q,
-        answerText: null,
-        pendingReason: null,
-        evidence: [],
-      },
-    ]);
-    setInput("");
-    ask.mutate({ question: q, k });
-  };
-
-  const clear = () => setMessages([]);
-
-  return (
-    <section className="panel chat-panel">
-      <header className="endpoint-head">
-        <div>
-          <SourceBadge label="RAG evidence" />
-          <h3 className="endpoint-title">Ask your dataset</h3>
-        </div>
-        <div className="chat-actions">
-          <button className="secondary-button" onClick={clear} disabled={!messages.length}>
-            <MessageSquarePlus size={15} /> New conversation
-          </button>
-          <button
-            className="icon-button"
-            aria-label="Clear conversation"
-            onClick={clear}
-            disabled={!messages.length}
-          >
-            <Eraser size={15} />
-          </button>
-        </div>
-      </header>
-
-      <div className="chat-messages" aria-live="polite">
-        {messages.length === 0 ? (
-          <div className="chat-empty">
-            <FileSearch size={28} />
-            <p>
-              Ask questions about this dataset. The assistant retrieves evidence from its vector
-              index — for generated answers and saved conversations use the AI Analyst mode.
-            </p>
-            <div className="suggested-questions">
-              {SUGGESTED_EVIDENCE.map((q) => (
-                <button key={q} className="suggested-chip" onClick={() => send(q)}>
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          messages.map((msg) => (
-            <div key={msg.id} className={`chat-msg ${msg.role}`}>
-              <div className="chat-avatar">
-                {msg.role === "user" ? <User size={15} /> : <Bot size={15} />}
-              </div>
-              <div className="chat-body">
-                <p className="chat-question">{msg.question}</p>
-                {msg.role === "assistant" && (
-                  <div className="chat-answer">
-                    {msg.error ? (
-                      <p className="result-error">{msg.error}</p>
-                    ) : (
-                      <>
-                        {msg.answerText ? (
-                          <div
-                            className="md-answer"
-                            dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.answerText) }}
-                          />
-                        ) : msg.pendingReason ? (
-                          <p className="result-note pending-note">
-                            <Info size={13} /> {msg.pendingReason}
-                          </p>
-                        ) : null}
-                        {msg.evidence.length > 0 && (
-                          <div className="evidence-list">
-                            <p className="evidence-label">
-                              Retrieved evidence ({msg.evidence.length})
-                            </p>
-                            {msg.evidence.map((e, i) => (
-                              <EvidenceCard key={e.id} e={e} index={i} />
-                            ))}
-                          </div>
-                        )}
-                        {!msg.error && msg.evidence.length === 0 && !msg.answerText && (
-                          <p className="result-note">
-                            No matching evidence returned by the backend.
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))
-        )}
-        {ask.isPending && messages[messages.length - 1]?.role === "user" && (
-          <div className="chat-msg assistant">
-            <div className="chat-avatar">
-              <Bot size={15} />
-            </div>
-            <div className="chat-body">
-              <p className="result-note">
-                <Loader2 size={12} className="spin" /> Searching the vector index…
-              </p>
-            </div>
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
-
-      <ChatInputBar
-        topK={topK}
-        setTopK={setTopK}
-        input={input}
-        setInput={setInput}
-        pending={ask.isPending}
-        disabled={!configured}
-        placeholder="Ask a question about this dataset…"
-        onSubmit={() => send(input)}
-      />
-    </section>
-  );
-}
-
-/* ---------- query engine mode ---------- */
-
-interface QueryMsg {
-  id: string;
-  role: "user" | "assistant";
-  question: string;
-  answer: QueryAnswer | null;
-  error?: string;
-}
+/* ---------- query engine result rendering ---------- */
 
 function fmtCell(v: unknown): string {
   if (v === null || v === undefined) return "—";
@@ -993,11 +537,11 @@ function StatGrid({ stats }: { stats: StatItem[] }) {
   );
 }
 
-function QueryResultView({ answer }: { answer: QueryAnswer }) {
+function QueryResultView({ answer, onExplain }: { answer: QueryAnswer; onExplain?: () => void }) {
   const { result, source, intent, detectedColumns } = answer;
 
-  // RAG fallback: the engine did not recognize the question as analytics and
-  // delegated to vector search — render the retrieved evidence honestly.
+  // The query engine could not recognize the question and delegated to RAG
+  // internally — render the retrieved evidence honestly, no extra call.
   if (source === "rag") {
     const evidence = normalizeEvidence(result);
     return (
@@ -1006,7 +550,7 @@ function QueryResultView({ answer }: { answer: QueryAnswer }) {
           RAG fallback — knowledge search ({evidence.length} passages)
         </p>
         {evidence.length === 0 ? (
-          <p className="result-note">No matching evidence returned by the backend.</p>
+          <p className="result-note">No matching evidence found.</p>
         ) : (
           evidence.map((e, i) => <EvidenceCard key={e.id} e={e} index={i} />)
         )}
@@ -1022,6 +566,8 @@ function QueryResultView({ answer }: { answer: QueryAnswer }) {
   const overview = overviewStats(result);
   const correlation = correlationView(result);
   const scalars = scalarStats(result);
+  const hasStructured =
+    agg || correlation || missing || group || unique || columns.length > 0 || overview.length > 0;
 
   return (
     <div className="query-result">
@@ -1158,177 +704,392 @@ function QueryResultView({ answer }: { answer: QueryAnswer }) {
       )}
 
       {overview.length > 0 && <StatGrid stats={overview} />}
-      {overviewStats(result).length === 0 && scalars.length > 0 && !agg && !group && (
-        <StatGrid stats={scalars} />
-      )}
+      {scalars.length > 0 && !hasStructured && <StatGrid stats={scalars} />}
 
-      {!agg &&
-        !correlation &&
-        !missing &&
-        !group &&
-        !unique &&
-        columns.length === 0 &&
-        overview.length === 0 &&
-        scalars.length === 0 && <ResultView data={result} />}
+      {!hasStructured && scalars.length === 0 && <ResultView data={result} />}
+
+      {onExplain && (
+        <button className="secondary-button explain-button" onClick={onExplain}>
+          <Sparkles size={14} /> Explain this result with AI Analyst
+        </button>
+      )}
     </div>
   );
 }
 
-function QueryChat({ datasetId, configured }: { datasetId: string; configured: boolean }) {
-  const [messages, setMessages] = useState<QueryMsg[]>([]);
+/* ---------- main chat ---------- */
+
+function turnsToMessages(turns: HistoryTurn[]): InsightMsg[] {
+  const msgs: InsightMsg[] = [];
+  for (const t of turns) {
+    if (t.question) msgs.push({ id: `${t.id}-q`, role: "user", text: t.question });
+    if (t.reply)
+      msgs.push({
+        id: `${t.id}-a`,
+        role: "assistant",
+        text: t.reply,
+        source: "analyst",
+        routeReason: "saved conversation",
+      });
+  }
+  return msgs;
+}
+
+const SUGGESTED = [
+  "How many rows are in this dataset?",
+  "Summarize this dataset and its key columns",
+  "Find evidence about data quality issues",
+  "What is the average of a numeric column?",
+];
+
+function InsightsChat({ datasetId, configured }: { datasetId: string; configured: boolean }) {
+  const queryClient = useQueryClient();
+  const [messages, setMessages] = useState<InsightMsg[]>([]);
   const [input, setInput] = useState("");
   const [topK, setTopK] = useState("5");
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [pendingEngine, setPendingEngine] = useState<Engine | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const idRef = useRef(0);
+  const sendingRef = useRef(false);
+  const msgId = useRef(0);
 
+  // Auto-scroll to newest message.
   useEffect(() => {
-    setMessages([]);
-  }, [datasetId]);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages.length, loadingHistory]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
-
-  const ask = useMutation({
-    mutationFn: ({ question, k }: { question: string; k: number }) =>
-      runDatasetQuery(datasetId, question, k),
-    onSuccess: (answer, vars) => {
-      setMessages((m) => [
-        ...m,
-        {
-          id: `a-${++idRef.current}`,
-          role: "assistant",
-          question: vars.question,
-          answer,
-        },
-      ]);
-    },
-    onError: (error, vars) => {
-      setMessages((m) => [
-        ...m,
-        {
-          id: `a-${++idRef.current}`,
-          role: "assistant",
-          question: vars.question,
-          answer: null,
-          error: error instanceof Error ? error.message : "Query failed",
-        },
-      ]);
-    },
-  });
-
-  const send = (question: string) => {
-    const q = question.trim();
-    if (!q || ask.isPending) return;
-    const k = clampTopK(topK);
-    setMessages((m) => [
-      ...m,
-      { id: `u-${++idRef.current}`, role: "user", question: q, answer: null },
-    ]);
-    setInput("");
-    ask.mutate({ question: q, k });
+  const loadHistory = async (sid: string, beforeId?: string, prepend = false) => {
+    const page = await getHistory(datasetId, sid, { limit: 30, beforeId });
+    const msgs = turnsToMessages(page.turns);
+    setMessages((m) => (prepend ? [...msgs, ...m] : msgs));
+    setNextBeforeId(page.nextBeforeId);
+    return msgs.length;
   };
 
-  const clear = () => setMessages([]);
+  const selectSession = async (s: ChatSession) => {
+    if (sendingRef.current || s.id === sessionId) return;
+    setSessionId(s.id);
+    setLoadingHistory(true);
+    setHistoryError("");
+    try {
+      await loadHistory(s.id);
+    } catch (e) {
+      setHistoryError(e instanceof Error ? e.message : "Unable to load conversation.");
+      setSessionId(null);
+      setMessages([]);
+      setNextBeforeId(null);
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const newConversation = () => {
+    setSessionId(null);
+    setMessages([]);
+    setNextBeforeId(null);
+    setHistoryError("");
+  };
+
+  const pushUser = (q: string) =>
+    setMessages((m) => [...m, { id: `u-${++msgId.current}`, role: "user", text: q }]);
+
+  const pushAssistant = (msg: Omit<InsightMsg, "id" | "role">) =>
+    setMessages((m) => [...m, { id: `a-${++msgId.current}`, role: "assistant", ...msg }]);
+
+  /** AI Analyst path — persistent, session-backed, markdown answer. */
+  const askAnalyst = async (question: string, sid: string | null, k: number, reason: string) => {
+    try {
+      const result = await askDataset(datasetId, question, { sessionId: sid, topK: k });
+      setSessionId(result.sessionId);
+      queryClient.invalidateQueries({ queryKey: ["chat-sessions", datasetId] });
+      pushAssistant({
+        question,
+        text: result.reply,
+        source: "analyst",
+        routeReason: reason,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Request failed.";
+      // A stale/deleted session id 404s — retry once as a fresh conversation.
+      if (sid && /session not found/i.test(message)) {
+        setSessionId(null);
+        setNextBeforeId(null);
+        return askAnalyst(question, null, k, reason);
+      }
+      pushAssistant({
+        question,
+        text: `⚠️ ${errorText(error, "Request failed.")} Your question was not resent — you can try again.`,
+        source: "analyst",
+        routeReason: reason,
+      });
+    }
+  };
+
+  /** Query engine path — deterministic analytics, form-encoded. */
+  const askQuery = async (question: string, k: number, reason: string) => {
+    try {
+      const answer = await runDatasetQuery(datasetId, question, k);
+      pushAssistant({
+        question,
+        source: answer.source === "rag" ? "query-rag" : "query",
+        routeReason: reason,
+        query: answer,
+      });
+    } catch (error) {
+      pushAssistant({
+        question,
+        error: `⚠️ ${errorText(error, "Query failed.")}`,
+        routeReason: reason,
+      });
+    }
+  };
+
+  /** RAG evidence path — retrieval-only, honest about missing generation. */
+  const askEvidence = async (question: string, k: number, reason: string) => {
+    try {
+      const raw = await searchDataset(datasetId, question, k);
+      const evidence = normalizeEvidence(raw);
+      const answer = await assistantService.answer(question, evidence);
+      pushAssistant({
+        question,
+        source: "rag",
+        routeReason: reason,
+        evidence,
+        pendingReason: answer.text ? null : (answer.pendingReason ?? null),
+        text: answer.text,
+      });
+    } catch (error) {
+      pushAssistant({
+        question,
+        error: `⚠️ ${errorText(error, "Search failed.")}`,
+        routeReason: reason,
+      });
+    }
+  };
+
+  const send = async (question: string) => {
+    const q = question.trim();
+    if (!q || pending || sendingRef.current) return;
+    const { engine, reason } = routeQuestion(q);
+    sendingRef.current = true;
+    setPending(true);
+    setPendingEngine(engine);
+    setInput("");
+    pushUser(q);
+    // Analyst keeps its own tighter top_k contract (max 10); query/RAG allow 20.
+    const kAnalyst = clampTopK(topK, 10);
+    const kEngine = clampTopK(topK, 20);
+    if (engine === "query") await askQuery(q, kEngine, reason);
+    else if (engine === "rag") await askEvidence(q, kEngine, reason);
+    else await askAnalyst(q, sessionId, kAnalyst, reason);
+    sendingRef.current = false;
+    setPending(false);
+    setPendingEngine(null);
+  };
+
+  /** Follow-up: hand a structured query result to the Analyst for narrative. */
+  const explainResult = (msg: InsightMsg) => {
+    if (!msg.query || pending) return;
+    const summary = JSON.stringify(msg.query.result ?? {}).slice(0, 1500);
+    const q = `Please explain this result in plain language.\nQuestion: "${msg.question ?? ""}"\nResult: ${summary}`;
+    // Route straight to the Analyst — this is explicitly conversational.
+    sendingRef.current = true;
+    setPending(true);
+    setPendingEngine("analyst");
+    pushUser("Explain this result");
+    void askAnalyst(q, sessionId, clampTopK(topK, 10), "explicit explain request").finally(() => {
+      sendingRef.current = false;
+      setPending(false);
+      setPendingEngine(null);
+    });
+  };
+
+  const loadOlder = async () => {
+    if (!sessionId || !nextBeforeId || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      await loadHistory(sessionId, nextBeforeId, true);
+    } catch {
+      /* keep existing messages */
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const copyMessage = (msg: InsightMsg) => {
+    const parts: string[] = [];
+    if (msg.text) parts.push(msg.text);
+    if (msg.pendingReason) parts.push(msg.pendingReason);
+    if (msg.query) parts.push(JSON.stringify(msg.query.result ?? {}, null, 2));
+    msg.evidence?.forEach((e, i) => parts.push(`[Evidence ${i + 1}] ${e.text}`));
+    navigator.clipboard?.writeText(parts.join("\n\n") || msg.text || "");
+  };
 
   return (
-    <section className="panel chat-panel">
-      <header className="endpoint-head">
-        <div>
-          <SourceBadge label="Query engine" />
-          <h3 className="endpoint-title">Ask your dataset</h3>
-        </div>
-        <div className="chat-actions">
-          <button className="secondary-button" onClick={clear} disabled={!messages.length}>
-            <MessageSquarePlus size={15} /> New conversation
-          </button>
-          <button
-            className="icon-button"
-            aria-label="Clear conversation"
-            onClick={clear}
-            disabled={!messages.length}
-          >
-            <Eraser size={15} />
-          </button>
-        </div>
-      </header>
-
-      <div className="chat-messages" aria-live="polite">
-        {messages.length === 0 ? (
-          <div className="chat-empty">
-            <Search size={28} />
-            <p>
-              Ask analytical questions about this dataset — counts, columns, missing values,
-              duplicates, averages, correlations and group-bys are computed deterministically.
-              For aggregations, name a real column (e.g. "average of Sales"). Unrecognized
-              questions fall back to RAG inside the backend.
-            </p>
-            <div className="suggested-questions">
-              {SUGGESTED_QUERY.map((q) => (
-                <button key={q} className="suggested-chip" onClick={() => send(q)}>
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          messages.map((msg) => (
-            <div key={msg.id} className={`chat-msg ${msg.role}`}>
-              <div className="chat-avatar">
-                {msg.role === "user" ? <User size={15} /> : <Bot size={15} />}
-              </div>
-              <div className="chat-body">
-                <p className="chat-question">{msg.question}</p>
-                {msg.role === "assistant" && (
-                  <div className="chat-answer">
-                    {msg.error ? (
-                      <p className="result-error">{msg.error}</p>
-                    ) : msg.answer ? (
-                      <>
-                        <SourceBadge
-                          label={
-                            msg.answer.source === "rag"
-                              ? "RAG fallback"
-                              : msg.answer.source === "pandas"
-                                ? "Query engine"
-                                : "Query engine"
-                          }
-                        />
-                        <QueryResultView answer={msg.answer} />
-                      </>
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))
-        )}
-        {ask.isPending && messages[messages.length - 1]?.role === "user" && (
-          <div className="chat-msg assistant">
-            <div className="chat-avatar">
-              <Bot size={15} />
-            </div>
-            <div className="chat-body">
-              <p className="result-note">
-                <Loader2 size={12} className="spin" /> Running query…
-              </p>
-            </div>
-          </div>
-        )}
-        <div ref={bottomRef} />
+    <>
+      <div className="insights-sidebar">
+        <SessionSidebar
+          datasetId={datasetId}
+          activeId={sessionId}
+          onSelect={selectSession}
+          onNew={newConversation}
+        />
+        <KnowledgePanel datasetId={datasetId} />
       </div>
 
-      <ChatInputBar
-        topK={topK}
-        setTopK={setTopK}
-        input={input}
-        setInput={setInput}
-        pending={ask.isPending}
-        disabled={!configured}
-        placeholder="Ask an analytical question about this dataset…"
-        onSubmit={() => send(input)}
-      />
-    </section>
+      <section className="panel chat-panel analyst-chat">
+        <header className="endpoint-head">
+          <div>
+            <SourceBadge label="AI Insights" />
+            <h3 className="endpoint-title">{sessionId ? "Conversation" : "New conversation"}</h3>
+          </div>
+          <button
+            className="secondary-button"
+            onClick={newConversation}
+            disabled={!sessionId && !messages.length}
+          >
+            <MessageSquarePlus size={15} /> New conversation
+          </button>
+        </header>
+
+        <div className="chat-messages analyst-messages" aria-live="polite">
+          {loadingHistory ? (
+            <div className="endpoint-loading">
+              <Loader2 size={18} className="spin" /> Loading conversation…
+            </div>
+          ) : (
+            <>
+              {nextBeforeId && (
+                <button
+                  className="secondary-button load-older"
+                  onClick={loadOlder}
+                  disabled={loadingOlder}
+                >
+                  {loadingOlder ? <Loader2 size={14} className="spin" /> : <History size={14} />}
+                  Load earlier messages
+                </button>
+              )}
+              {historyError && <p className="result-error">{historyError}</p>}
+              {messages.length === 0 && !historyError && (
+                <div className="chat-empty">
+                  <Bot size={28} />
+                  <p>
+                    Ask anything about this dataset — analytical questions are answered by the query
+                    engine, evidence requests by vector search, and everything else by the AI
+                    Analyst.
+                  </p>
+                  <div className="suggested-questions">
+                    {SUGGESTED.map((q) => (
+                      <button key={q} className="suggested-chip" onClick={() => void send(q)}>
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {messages.map((msg) => (
+                <div key={msg.id} className={`analyst-msg ${msg.role}`}>
+                  <div className="chat-avatar">
+                    {msg.role === "user" ? <User size={15} /> : <Bot size={15} />}
+                  </div>
+                  <div className="analyst-bubble">
+                    {msg.role === "assistant" ? (
+                      <>
+                        {msg.source && (
+                          <SourceBadge label={SOURCE_LABELS[msg.source] ?? msg.source} />
+                        )}
+                        {msg.text && (
+                          <div
+                            className="md-answer"
+                            dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
+                          />
+                        )}
+                        {msg.pendingReason && (
+                          <p className="result-note pending-note">
+                            <Info size={13} /> {msg.pendingReason}
+                          </p>
+                        )}
+                        {msg.query && (
+                          <QueryResultView
+                            answer={msg.query}
+                            onExplain={() => explainResult(msg)}
+                          />
+                        )}
+                        {msg.evidence && msg.evidence.length > 0 && (
+                          <div className="evidence-list">
+                            <p className="evidence-label">
+                              Retrieved evidence ({msg.evidence.length})
+                            </p>
+                            {msg.evidence.map((e, i) => (
+                              <EvidenceCard key={e.id} e={e} index={i} />
+                            ))}
+                          </div>
+                        )}
+                        {msg.source === "rag" &&
+                          !msg.evidence?.length &&
+                          !msg.text &&
+                          !msg.pendingReason && (
+                            <p className="result-note">No matching evidence found.</p>
+                          )}
+                        {msg.error && <p className="result-error">{msg.error}</p>}
+                        {msg.routeReason && (
+                          <p className="result-note route-note">
+                            Routed to {SOURCE_LABELS[msg.source ?? "analyst"]} — {msg.routeReason}
+                          </p>
+                        )}
+                        <button
+                          className="icon-button copy-msg"
+                          aria-label="Copy response"
+                          onClick={() => copyMessage(msg)}
+                        >
+                          <Copy size={14} />
+                        </button>
+                      </>
+                    ) : (
+                      <p>{msg.text}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {pending && (
+                <div className="analyst-msg assistant">
+                  <div className="chat-avatar">
+                    <Bot size={15} />
+                  </div>
+                  <div className="analyst-bubble">
+                    <p className="result-note">
+                      <Loader2 size={12} className="spin" />{" "}
+                      {pendingEngine === "query"
+                        ? "Running query…"
+                        : pendingEngine === "rag"
+                          ? "Searching the index…"
+                          : "Analyzing…"}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          <div ref={bottomRef} />
+        </div>
+
+        <ChatInputBar
+          topK={topK}
+          setTopK={setTopK}
+          input={input}
+          setInput={setInput}
+          pending={pending}
+          disabled={!configured}
+          placeholder="Ask about this dataset — analytics, evidence, or anything…"
+          onSubmit={() => void send(input)}
+        />
+      </section>
+    </>
   );
 }
 
@@ -1342,17 +1103,13 @@ export function InsightsPage() {
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [datasetId, setDatasetId] = useState("");
   const selectedDataset = datasetId || datasets[0]?.id || "";
-  const [mode, setMode] = useState<Mode>("analyst");
-  const [sessionId, setSessionId] = useState<string | null>(null);
-
-  const activeMode = MODES.find((m) => m.key === mode) ?? MODES[0]!;
 
   return (
     <>
       <PageTitle
         label="AI INSIGHTS"
         title="AI Insights"
-        description="One workspace for conversational analysis, dataset evidence and deterministic queries — powered by your FastAPI backend."
+        description="One chat for your dataset — analytical questions go to the query engine, evidence requests to vector search, and everything else to the AI Analyst."
       >
         <div className="heading-actions">
           <AuthButton onSignIn={() => setConnectOpen(true)} />
@@ -1389,23 +1146,9 @@ export function InsightsPage() {
             </SelectContent>
           </Select>
           <span className="status-dot neutral" />
-          <span>{activeMode.hint}</span>
+          <span>Questions are routed automatically — analytics, evidence or conversation</span>
         </div>
         <div className="toolbar-actions">
-          <div className="dataset-tabs" role="tablist" aria-label="Answer mode">
-            {MODES.map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                role="tab"
-                aria-selected={mode === m.key}
-                className={`dataset-tab ${mode === m.key ? "active" : ""}`}
-                onClick={() => setMode(m.key)}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
           <button
             className="secondary-button"
             onClick={() => {
@@ -1422,23 +1165,7 @@ export function InsightsPage() {
 
       {selectedDataset ? (
         <div className="analyst-layout">
-          {/* Panels stay mounted (hidden when inactive) so conversations and
-              results survive mode switches. */}
-          <div style={{ display: mode === "analyst" ? "contents" : "none" }}>
-            <AnalystChat
-              datasetId={selectedDataset}
-              configured={configured}
-              sessionId={sessionId}
-              setSessionId={setSessionId}
-            />
-          </div>
-          <div style={{ display: mode === "evidence" ? "contents" : "none" }}>
-            <KnowledgePanel datasetId={selectedDataset} />
-            <EvidenceChat datasetId={selectedDataset} configured={configured} />
-          </div>
-          <div className="insights-full" style={{ display: mode === "query" ? undefined : "none" }}>
-            <QueryChat datasetId={selectedDataset} configured={configured} />
-          </div>
+          <InsightsChat key={selectedDataset} datasetId={selectedDataset} configured={configured} />
         </div>
       ) : (
         <section className="panel large-empty tool-empty">
@@ -1454,8 +1181,9 @@ export function InsightsPage() {
         <Info size={16} />
         <span>
           <AlertTriangle size={14} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-          All requests go through your authenticated FastAPI backend. Analyst conversations are
-          stored server-side per dataset; evidence and query modes run on demand.
+          One chat, three engines: the query engine answers deterministic analytics (not SQL),
+          vector search returns evidence passages, and the AI Analyst handles conversation with
+          saved sessions. Routing is heuristic — precise analytical phrasing works best.
         </span>
       </div>
 

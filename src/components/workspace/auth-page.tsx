@@ -75,7 +75,7 @@ export function AuthPage({ register: isRegister = false }: { register?: boolean 
         <h2>{isRegister ? "Start your next discovery" : "Welcome back"}</h2>
         <p>
           {isRegister
-            ? "Create your AutoInsight AI account on your existing backend."
+            ? "Create your AutoInsight AI account."
             : "Sign in to your analytics workspace."}
         </p>
         <form onSubmit={submit}>

@@ -537,9 +537,9 @@ export function ReportCenter() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Reports are generated and stored by your backend in private Supabase Storage. Generation
-          runs only on explicit request; downloads use authenticated requests — no public file URLs
-          are exposed.
+          Reports are generated and stored securely in private cloud storage. Generation runs only
+          on explicit request; downloads use authenticated requests — no public file URLs are
+          exposed.
         </span>
       </div>
 

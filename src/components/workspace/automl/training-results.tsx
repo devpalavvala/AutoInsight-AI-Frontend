@@ -383,7 +383,7 @@ export function TrainingResults({ result }: { result: TrainingResult }) {
         </span>
         <h2>Training completed</h2>
         <p>
-          The backend returned a response without candidate metrics or explanations. See the raw
+          The service returned a response without candidate metrics or explanations. See the raw
           response below.
         </p>
         <details className="result-raw">
@@ -510,8 +510,8 @@ export function TrainingResults({ result }: { result: TrainingResult }) {
             <div className="viz-no-data">
               <AlertTriangle size={22} />
               <p>
-                The backend did not return feature or permutation importance for this run.
-                SHAP-style explanations are only shown when the engine provides them.
+                Feature or permutation importance was not returned for this run. SHAP-style
+                explanations are only shown when the engine provides them.
               </p>
             </div>
           )}

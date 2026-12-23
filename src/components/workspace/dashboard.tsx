@@ -63,7 +63,7 @@ export function Dashboard() {
   const [upload, setUpload] = useState(false);
   const [period, setPeriod] = useState("30");
   const signedIn = !!getApiConfig().token;
-  const { datasets, datasetsQuery, modelCount, activity } = useWorkspaceActivity();
+  const { datasets, datasetsQuery, models, modelCount, activity } = useWorkspaceActivity();
   const storageBytes = datasets.reduce((sum, d) => sum + (d.file_size ?? 0), 0);
 
   // Reports are listed per dataset on the backend — count them across the
@@ -372,18 +372,41 @@ export function Dashboard() {
               Open studio <ArrowUpRight size={15} />
             </Link>
           </div>
-          <div className="horizontal-empty">
-            <span className="empty-icon">
-              <BrainCircuit size={27} />
-            </span>
-            <div>
-              <h3>Big predictions start small.</h3>
-              <p>Train your first model to bring your data to life.</p>
+          {models.length === 0 ? (
+            <div className="horizontal-empty">
+              <span className="empty-icon">
+                <BrainCircuit size={27} />
+              </span>
+              <div>
+                <h3>Big predictions start small.</h3>
+                <p>Train your first model to bring your data to life.</p>
+              </div>
+              <Link to="/automl" className="secondary-button">
+                Explore AutoML <ArrowRight size={14} />
+              </Link>
             </div>
-            <Link to="/automl" className="secondary-button">
-              Explore AutoML <ArrowRight size={14} />
-            </Link>
-          </div>
+          ) : (
+            <ul className="activity-list">
+              {models.slice(0, 5).map((m) => (
+                <li key={m.id}>
+                  <Link to="/automl" className="activity-item">
+                    <span className="activity-icon">
+                      <BrainCircuit size={15} />
+                    </span>
+                    <span className="activity-text">
+                      <strong>{m.name}</strong>
+                      <span>
+                        {[m.taskType, m.targetColumn ? `target: ${m.targetColumn}` : null]
+                          .filter(Boolean)
+                          .join(" · ") || "Trained model"}
+                      </span>
+                    </span>
+                    <time>{m.trainedAt ? formatDate(m.trainedAt) : "—"}</time>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
         <section className="panel activity-panel">
           <div className="panel-heading">

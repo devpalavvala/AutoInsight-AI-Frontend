@@ -212,8 +212,8 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
                     ) : (
                       <>
                         <p className="dataset-preview-note">
-                          Showing {preview.preview.length} of {preview.rows ?? "?"} rows (backend
-                          preview limit: 20).
+                          Showing {preview.preview.length} of {preview.rows ?? "?"} rows (preview
+                          limit: 20).
                         </p>
                         <div className="result-table-wrap">
                           <table className="result-table dataset-preview">
@@ -264,7 +264,7 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
                   ) : !running && !analysisErrors[tab] ? (
                     <p className="viz-no-data">
                       <Database size={20} />
-                      <p>Run this analysis to view the backend result.</p>
+                      <p>Run this analysis to view the result.</p>
                     </p>
                   ) : null}
                 </>
@@ -278,8 +278,8 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
         <Info size={16} />
         <span>
           <FileSpreadsheet size={14} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-          Preview shows the first rows returned by the backend. Profile and EDA run the existing
-          analysis engine on demand — results are shown here only, not persisted by this page.
+          Preview shows the first rows of the dataset. Profile and EDA run the analysis engine on
+          demand — results are shown here only, not persisted by this page.
         </span>
       </div>
     </>

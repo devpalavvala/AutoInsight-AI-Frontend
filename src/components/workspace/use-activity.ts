@@ -1,11 +1,11 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
 import { BrainCircuit, FileSpreadsheet } from "lucide-react";
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { listDatasets } from "@/lib/api/datasets";
-import { discoverAutomlOps, listModels, normalizeModels } from "@/lib/api/automl";
+import { discoverAutomlOps, listModels, normalizeModels, type SavedModel } from "@/lib/api/automl";
 
 export interface ActivityItem {
   key: string;
@@ -42,7 +42,36 @@ export function useWorkspaceActivity() {
     retry: 0,
     queryFn: () => listModels(automlOps!),
   });
-  const modelCount = modelsQuery.data ? normalizeModels(modelsQuery.data).length : null;
+  const backendModels = useMemo(
+    () => (modelsQuery.data ? normalizeModels(modelsQuery.data) : []),
+    [modelsQuery.data],
+  );
+
+  // Models trained in this browser are persisted by AutoML Studio under
+  // "autointel.automlModels" (the API exposes no model-list route). Read them
+  // here so the dashboard count, recent-models panel and activity feed reflect
+  // real training runs. Re-read on window focus since same-tab localStorage
+  // writes do not fire storage events.
+  const [sessionModels, setSessionModels] = useState<SavedModel[]>(() => readSessionModels());
+  useEffect(() => {
+    const refresh = () => setSessionModels(readSessionModels());
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const models = useMemo(() => {
+    const seen = new Set<string>();
+    return [...backendModels, ...sessionModels].filter((m) => {
+      if (seen.has(m.id)) return false;
+      seen.add(m.id);
+      return true;
+    });
+  }, [backendModels, sessionModels]);
+  const modelCount = models.length > 0 || modelsQuery.data ? models.length : null;
 
   const activity = useMemo<ActivityItem[]>(() => {
     const items: ActivityItem[] = [];
@@ -56,27 +85,37 @@ export function useWorkspaceActivity() {
         to: `/datasets/${d.id}`,
       });
     }
-    if (modelsQuery.data) {
-      for (const m of normalizeModels(modelsQuery.data).slice(0, 10)) {
-        items.push({
-          key: `model-${m.id}`,
-          icon: BrainCircuit,
-          title: "Model trained",
-          detail: m.name,
-          at: m.trainedAt,
-        });
-      }
+    for (const m of models.slice(0, 10)) {
+      items.push({
+        key: `model-${m.id}`,
+        icon: BrainCircuit,
+        title: "Model trained",
+        detail: m.name,
+        at: m.trainedAt,
+        to: "/automl",
+      });
     }
     return items
       .sort((a, b) => (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0))
       .slice(0, 12);
-  }, [datasets, modelsQuery.data]);
+  }, [datasets, models]);
 
   return {
     signedIn,
     datasets,
     datasetsQuery,
+    models,
     modelCount,
     activity,
   };
+}
+
+function readSessionModels(): SavedModel[] {
+  try {
+    const raw = localStorage.getItem("autointel.automlModels");
+    const parsed = raw ? (JSON.parse(raw) as SavedModel[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
