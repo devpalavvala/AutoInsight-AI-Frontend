@@ -6,9 +6,12 @@ const AUTH_EVENT = "autointell:auth-changed";
 
 /** Reactive signed-in state — updates when setApiConfig/clearApiConfig run. */
 export function useSignedIn(): boolean {
-  const [signedIn, setSignedIn] = useState(() => !!getApiConfig().token);
+  // Token lives in localStorage — start signed-out so SSR and the first
+  // client render match, then sync real state after mount.
+  const [signedIn, setSignedIn] = useState(false);
   useEffect(() => {
     const update = () => setSignedIn(!!getApiConfig().token);
+    update();
     window.addEventListener(AUTH_EVENT, update);
     window.addEventListener("storage", update);
     return () => {

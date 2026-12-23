@@ -4,6 +4,7 @@ import { ArrowRight, BrainCircuit, Loader2, LockKeyhole, Sparkles } from "lucide
 import { Input } from "@/components/ui/input";
 import { setAuthTokens } from "@/lib/api/client";
 import { login, register } from "@/lib/api/auth";
+import { useSignedIn } from "./auth-button";
 
 export function AuthPage({ register: isRegister = false }: { register?: boolean }) {
   const navigate = useNavigate();
@@ -13,6 +14,7 @@ export function AuthPage({ register: isRegister = false }: { register?: boolean 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const signedIn = useSignedIn();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -66,7 +68,7 @@ export function AuthPage({ register: isRegister = false }: { register?: boolean 
         <span>Designed for discovery.</span>
       </div>
       <div className="auth-form">
-        <Link to="/" className="text-link">
+        <Link to={signedIn ? "/" : "/datasets"} className="text-link">
           ← Back to workspace
         </Link>
         <span className="empty-icon">

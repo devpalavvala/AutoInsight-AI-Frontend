@@ -1,4 +1,4 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -40,6 +40,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState(false);
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeResult, setActiveResult] = useState(0);
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState(false);
   const [ready, setReady] = useState(false);
   // Keep-alive: visited routes stay mounted (hidden) so local UI state —
@@ -73,7 +75,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     }
   };
   const user = userLabel(meQuery.data);
-  const signedIn = !!getApiConfig().token;
+  // Auth token lives in localStorage — unreadable during SSR. Report
+  // signed-out until mounted so server and client render identically.
+  const signedIn = ready && !!getApiConfig().token;
   const displayName = user?.name ?? "Workspace visitor";
   const avatarLetter = (displayName[0] ?? "W").toUpperCase();
   useEffect(() => {
@@ -102,8 +106,51 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+  // Reset the highlighted result whenever the query or dialog state changes.
+  useEffect(() => {
+    setActiveResult(0);
+  }, [query, search]);
+  // Global search shortcut: Ctrl+K (Windows/Linux) or Cmd+K (macOS).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearch((open) => {
+          if (!open) setQuery("");
+          return !open;
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   if (pathname === "/login" || pathname === "/register") return <>{children}</>;
   const current = navigation.find((item) => item.path === pathname)?.label ?? "Workspace";
+  const q = query.trim().toLowerCase();
+  const results = navigation.filter((item) => item.label.toLowerCase().includes(q));
+  const resultGroups = (["WORKSPACE", "INTELLIGENCE", "MANAGE"] as const)
+    .map((g) => ({ group: g, items: results.filter((i) => i.group === g) }))
+    .filter((g) => g.items.length > 0);
+  const flatResults = resultGroups.flatMap((g) => g.items);
+  const openResult = (item: (typeof navigation)[number]) => {
+    setSearch(false);
+    setQuery("");
+    void navigate({ to: item.path });
+  };
+  const onSearchKey = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!flatResults.length) return;
+      setActiveResult((i) =>
+        e.key === "ArrowDown"
+          ? (i + 1) % flatResults.length
+          : (i - 1 + flatResults.length) % flatResults.length,
+      );
+    } else if (e.key === "Enter" && flatResults[activeResult]) {
+      e.preventDefault();
+      openResult(flatResults[activeResult]);
+    }
+  };
   return (
     <div className={`workspace ${collapsed ? "sidebar-collapsed" : ""}`}>
       {mobile && (
@@ -186,7 +233,6 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             <button className="search-trigger" onClick={() => setSearch(true)}>
               <Search size={16} />
               <span>Search anything...</span>
-              <kbd>⌘ K</kbd>
             </button>
             {ready && (
               <button
@@ -251,20 +297,46 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             placeholder="Search pages..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onSearchKey}
           />
           <div className="search-results">
-            {navigation
-              .filter((item) => item.label.toLowerCase().includes(query.toLowerCase()))
-              .map((item) => (
-                <Link to={item.path} key={item.path} onClick={() => setSearch(false)}>
-                  <item.icon size={18} />
-                  {item.label}
-                  <ArrowUpRight size={15} />
-                </Link>
-              ))}
-            {!navigation.some((item) => item.label.toLowerCase().includes(query.toLowerCase())) && (
-              <p>No pages match your search.</p>
-            )}
+            {resultGroups.map((g) => (
+              <div className="search-group" key={g.group}>
+                <p className="search-group-label">{g.group}</p>
+                {g.items.map((item) => {
+                  const idx = flatResults.indexOf(item);
+                  const active = idx === activeResult;
+                  return (
+                    <Link
+                      to={item.path}
+                      key={item.path}
+                      role="option"
+                      aria-selected={active}
+                      className={active ? "active" : ""}
+                      onClick={() => {
+                        setSearch(false);
+                        setQuery("");
+                      }}
+                      onMouseEnter={() => setActiveResult(idx)}
+                    >
+                      <item.icon size={18} />
+                      <span className="nav-label">{item.label}</span>
+                      <ArrowUpRight size={15} />
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+            {flatResults.length === 0 && <p>No pages match your search.</p>}
+          </div>
+          <div className="search-hint">
+            <span>
+              <kbd>↑</kbd>
+              <kbd>↓</kbd> navigate
+            </span>
+            <span>
+              <kbd>↵</kbd> open
+            </span>
           </div>
         </DialogContent>
       </Dialog>

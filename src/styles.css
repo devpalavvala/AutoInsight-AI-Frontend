@@ -227,6 +227,8 @@
   background: var(--sidebar);
   border-right: 1px solid var(--border);
   padding: 28px 17px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   transition: width 0.2s;
 }
 .brand-link {
@@ -1332,6 +1334,22 @@ a.activity-item:hover {
   overflow: auto;
   gap: 4px;
 }
+.search-group {
+  display: grid;
+  gap: 2px;
+}
+.search-group + .search-group {
+  margin-top: 6px;
+}
+.search-group-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  padding: 6px 11px 2px;
+  margin: 0;
+}
 .search-results a {
   padding: 11px;
   display: flex;
@@ -1339,12 +1357,35 @@ a.activity-item:hover {
   gap: 12px;
   border-radius: 6px;
 }
-.search-results a:hover {
+.search-results a:hover,
+.search-results a.active {
   background: var(--accent);
   color: var(--primary);
 }
 .search-results a svg:last-child {
   margin-left: auto;
+}
+.search-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--muted-foreground);
+}
+.search-hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.search-hint kbd {
+  font-family: inherit;
+  font-size: 9px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--muted);
 }
 .modal-empty {
   text-align: center;
@@ -2457,14 +2498,28 @@ a.activity-item:hover {
   overflow-wrap: anywhere;
 }
 .result-section {
-  margin-top: 14px;
+  margin-top: 18px;
+}
+.result-section:first-child {
+  margin-top: 0;
 }
 .result-section-title {
-  font-size: 11px;
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--foreground);
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   text-transform: capitalize;
+}
+.result-section-title::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--primary, #4f46e5);
+  flex-shrink: 0;
 }
 .result-note {
   font-size: 9px;
@@ -3619,4 +3674,110 @@ a.activity-item:hover {
 }
 .dark .dataset-json-preview {
   background: rgba(255, 255, 255, 0.04);
+}
+
+/* ---------- Responsive: tablet & phone polish ---------- */
+
+/* Small laptops / tablets: 4 stat cards get cramped — use 2 columns. */
+@media (max-width: 1024px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Tablets: stack the two-column dashboard panels for readable tables. */
+@media (max-width: 860px) {
+  .dashboard-columns {
+    grid-template-columns: 1fr;
+  }
+  .dashboard-columns.bottom-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Phones: single-column card grids, shorter charts, tighter chat. */
+@media (max-width: 640px) {
+  .endpoint-grid,
+  .viz-grid {
+    grid-template-columns: 1fr;
+  }
+  .plotly-figure > div {
+    height: 300px !important;
+  }
+  .viz-expanded-body .plotly-figure > div {
+    height: 460px !important;
+  }
+  .viz-modal-head {
+    flex-wrap: wrap;
+  }
+  .viz-dialog-actions {
+    width: 100%;
+  }
+  .result-table-wrap {
+    max-height: 340px;
+  }
+  .chat-messages {
+    padding-inline: 0;
+  }
+  .analyst-layout {
+    gap: 12px;
+  }
+  .send-button {
+    min-width: 64px;
+  }
+}
+
+/* Dataset preview dialog (quick-look from the library table) */
+.dataset-preview-dialog {
+  width: min(1100px, 94vw);
+  max-width: 1100px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dataset-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.dataset-preview-body {
+  overflow: auto;
+  min-height: 0;
+}
+.dataset-preview-table {
+  max-height: 55vh;
+}
+.table-file-button {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.table-file-button:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.dataset-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Analytics section charts (visualization studio) */
+.analytics-charts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+@media (max-width: 640px) {
+  .analytics-charts .plotly-figure > div {
+    height: 260px !important;
+  }
 }

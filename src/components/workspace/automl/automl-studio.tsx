@@ -794,9 +794,8 @@ export function AutomlStudio() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          All training, evaluation, explanation and prediction results come from your AutoML engine
-          via the documented API. Model artifacts stay in private Supabase storage — no model files
-          are exposed or deserialized in the browser.
+          Train, evaluate, explain and predict — all results are computed securely on your
+          dataset.
         </span>
       </div>
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, useIsFetching } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
@@ -140,6 +140,8 @@ export function AnalysisWorkspace() {
     error: backend.openapiError,
   };
   const datasetsQuery = { isPending: backend.datasetsPending };
+  const refreshing =
+    useIsFetching({ queryKey: ["openapi"] }) + useIsFetching({ queryKey: ["datasets"] }) > 0;
   const selectedDataset = datasetId || datasets[0]?.id || "";
 
   const endpoints = useMemo(
@@ -158,9 +160,9 @@ export function AnalysisWorkspace() {
   };
 
   const refreshAll = () => {
-    queryClient.invalidateQueries({ queryKey: ["openapi"] });
-    queryClient.invalidateQueries({ queryKey: ["datasets"] });
-    queryClient.invalidateQueries({ queryKey: ["analysis-result"] });
+    // Refresh only schema + dataset list. Analysis results are owned by
+    // "Run analysis" — Refresh never touches them.
+    backend.refresh();
   };
 
   const status = !configured
@@ -217,8 +219,12 @@ export function AnalysisWorkspace() {
           <span>{status.label}</span>
         </div>
         <div className="toolbar-actions">
-          <button className="secondary-button" onClick={refreshAll} disabled={!configured}>
-            <RefreshCw size={15} /> Refresh
+          <button
+            className="secondary-button"
+            onClick={refreshAll}
+            disabled={!configured || refreshing}
+          >
+            <RefreshCw size={15} className={refreshing ? "spin" : ""} /> Refresh
           </button>
         </div>
       </div>
@@ -310,7 +316,7 @@ export function AnalysisWorkspace() {
               <Play size={16} /> Run analysis
             </button>
             <span className="empty-caption">
-              <Info size={13} /> Requests use your bearer token and the selected dataset ID only.
+              <Info size={13} /> Analysis runs securely on your selected dataset.
             </span>
           </section>
         ) : (

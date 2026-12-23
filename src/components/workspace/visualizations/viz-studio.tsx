@@ -36,6 +36,7 @@ import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { PlotlyFigure } from "./plotly-figure";
+import { AnalyticsCharts } from "./analytics-charts";
 import { useRefreshOnActivate } from "../use-activate-refresh";
 import { EndpointError, ResultView } from "../analysis/result-view";
 import {
@@ -114,6 +115,31 @@ function downloadJson(data: unknown, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+/** Export the rendered Plotly chart as a PNG via Plotly.toImage — the actual
+ *  graph, including embedded raster images, at 2x resolution. */
+async function downloadPlotlyPng(container: HTMLElement | null, filename: string) {
+  const gd = container?.querySelector<HTMLElement>(".js-plotly-plot");
+  if (!gd) return false;
+  try {
+    const mod = (await import("plotly.js-dist-min")) as unknown as {
+      default?: { toImage: (gd: HTMLElement, cfg: unknown) => Promise<string> };
+      toImage?: (gd: HTMLElement, cfg: unknown) => Promise<string>;
+    };
+    const lib = mod.default ?? mod;
+    if (!lib.toImage) return false;
+    const rect = gd.getBoundingClientRect();
+    const url = await lib.toImage(gd, {
+      format: "png",
+      width: Math.max(800, Math.round(rect.width * 2)),
+      height: Math.max(500, Math.round(rect.height * 2)),
+    });
+    downloadDataUrl(url, `${filename}.png`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function downloadChartPng(container: HTMLElement | null, filename: string) {
   // Prefer Plotly's main plot SVG — modebar icons are <svg> too and may appear
   // earlier in DOM order. Falls back to the first SVG (e.g. Recharts output).
@@ -179,11 +205,18 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
             aria-label={`Download ${item.title}`}
             disabled={!canDownload}
             onClick={() => {
-              if (item.image) downloadDataUrl(item.image, filename);
-              else if (bodyRef.current?.querySelector("svg"))
+              if (item.image) {
+                downloadDataUrl(item.image, filename);
+              } else if (item.figure) {
+                void downloadPlotlyPng(bodyRef.current, filename).then((ok) => {
+                  if (!ok && bodyRef.current?.querySelector("svg"))
+                    downloadChartPng(bodyRef.current, filename);
+                });
+              } else if (bodyRef.current?.querySelector("svg")) {
                 downloadChartPng(bodyRef.current, filename);
-              else if (item.data !== null && item.data !== undefined)
+              } else if (item.data !== null && item.data !== undefined) {
                 downloadJson(item.data, filename);
+              }
             }}
           >
             <Download size={15} />
@@ -196,6 +229,8 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
           <PlotlyFigure figure={item.figure} />
         ) : item.image ? (
           <img src={item.image} alt={item.title} className="viz-image" />
+        ) : item.type === "analytics" && item.source === "visualizations" ? (
+          <AnalyticsCharts data={item.data} fallback={<ResultView data={item.data} />} />
         ) : item.data !== null && item.data !== undefined ? (
           <ResultView data={item.data} />
         ) : (
@@ -344,7 +379,25 @@ export function VisualizationStudio() {
   // during that window instead of collapsing to the loading empty state.
   const [lastItems, setLastItems] = useState<VizItem[]>([]);
   useEffect(() => {
-    if (allItems.length > 0) setLastItems(allItems);
+    // byKey/allItems get fresh identities on unrelated re-renders; bail out
+    // with the previous state when nothing actually changed or this loops.
+    setLastItems((prev) => {
+      if (allItems.length === 0) return prev;
+      const same =
+        prev.length === allItems.length &&
+        prev.every((p, i) => {
+          const n = allItems[i];
+          return (
+            !!n &&
+            p.id === n.id &&
+            p.source === n.source &&
+            p.data === n.data &&
+            p.image === n.image &&
+            p.figure === n.figure
+          );
+        });
+      return same ? prev : allItems;
+    });
   }, [allItems]);
 
   const busy = queries.some((q) => q.isFetching);
@@ -688,6 +741,11 @@ export function VisualizationStudio() {
                 <PlotlyFigure figure={expanded.figure} height={560} />
               ) : expanded.image ? (
                 <img src={expanded.image} alt={expanded.title} />
+              ) : expanded.type === "analytics" && expanded.source === "visualizations" ? (
+                <AnalyticsCharts
+                  data={expanded.data}
+                  fallback={<ResultView data={expanded.data} />}
+                />
               ) : expanded.data !== null && expanded.data !== undefined ? (
                 <ResultView data={expanded.data} />
               ) : (
@@ -700,6 +758,11 @@ export function VisualizationStudio() {
                     expanded.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "chart";
                   if (expanded.image) {
                     downloadDataUrl(expanded.image, filename);
+                  } else if (expanded.figure) {
+                    void downloadPlotlyPng(modalBodyRef.current, filename).then((ok) => {
+                      if (!ok && modalBodyRef.current?.querySelector("svg"))
+                        downloadChartPng(modalBodyRef.current, filename);
+                    });
                   } else if (modalBodyRef.current?.querySelector("svg")) {
                     downloadChartPng(modalBodyRef.current, filename);
                   } else if (expanded.data !== null && expanded.data !== undefined) {

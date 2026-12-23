@@ -382,14 +382,7 @@ export function TrainingResults({ result }: { result: TrainingResult }) {
           <Info size={30} />
         </span>
         <h2>Training completed</h2>
-        <p>
-          The service returned a response without candidate metrics or explanations. See the raw
-          response below.
-        </p>
-        <details className="result-raw">
-          <summary>Raw response</summary>
-          <pre className="result-json">{JSON.stringify(result.raw, null, 2)}</pre>
-        </details>
+        <p>The service returned a response without candidate metrics or explanations.</p>
       </section>
     );
   }

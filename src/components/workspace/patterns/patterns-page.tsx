@@ -128,7 +128,7 @@ export function PatternsPage() {
             <Play size={16} /> Detect patterns
           </button>
           <span className="empty-caption">
-            <Info size={13} /> Requests use your bearer token and the selected dataset ID only.
+            <Info size={13} /> Analysis runs securely on your selected dataset.
           </span>
         </section>
       ) : (

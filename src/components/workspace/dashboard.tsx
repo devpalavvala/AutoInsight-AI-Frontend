@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQueries } from "@tanstack/react-query";
-import { getApiConfig } from "@/lib/api/client";
+import { useSignedIn } from "./auth-button";
 import { formatBytes, formatDate } from "@/lib/api/datasets";
 import { listReports, normalizeReports } from "@/lib/api/reports";
 import { useWorkspaceActivity } from "./use-activity";
@@ -62,7 +62,7 @@ const stats = [
 export function Dashboard() {
   const [upload, setUpload] = useState(false);
   const [period, setPeriod] = useState("30");
-  const signedIn = !!getApiConfig().token;
+  const signedIn = useSignedIn();
   const { datasets, datasetsQuery, models, modelCount, activity } = useWorkspaceActivity();
   const storageBytes = datasets.reduce((sum, d) => sum + (d.file_size ?? 0), 0);
 

@@ -73,6 +73,7 @@ function GeneratePanel({
   const [modelId, setModelId] = useState("");
   const [result, setResult] = useState<GeneratedReport | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const queryClient = useQueryClient();
 
   // Revoke the previous preview object URL whenever a new report is generated
@@ -173,20 +174,42 @@ function GeneratePanel({
                 <Download size={15} /> Download {format.toUpperCase()}
               </button>
               {(format === "pdf" || format === "html") && (
-                <a
-                  className="secondary-button"
-                  href={previewUrl ?? undefined}
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <button className="secondary-button" onClick={() => setPreviewOpen(true)}>
                   <Eye size={15} /> Preview
-                </a>
+                </button>
               )}
             </div>
           </div>
         )}
         {result?.kind === "metadata" && <ResultView data={result.metadata} />}
       </div>
+
+      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+        <DialogContent className="viz-expanded-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {result?.kind === "file" ? (result.filename ?? "Report") : "Preview"}
+            </DialogTitle>
+            <DialogDescription>{format.toUpperCase()} report preview</DialogDescription>
+          </DialogHeader>
+          {previewUrl && (
+            <>
+              <iframe
+                src={previewUrl}
+                title="Generated report preview"
+                className="report-preview-frame"
+              />
+              <p className="result-note">
+                Blank preview?{" "}
+                <a href={previewUrl} target="_blank" rel="noreferrer">
+                  Open report in a new tab
+                </a>
+                .
+              </p>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

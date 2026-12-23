@@ -1,12 +1,12 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
   ArrowRight,
-  ChevronRight,
   CloudUpload,
   Database,
+  Eye,
   FileSpreadsheet,
   Info,
   PlugZap,
@@ -21,6 +21,8 @@ import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { FilePreview } from "./file-preview";
+import { DatasetPreviewDialog } from "./dataset-preview-dialog";
+import type { DatasetRow } from "@/lib/api/datasets";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -53,6 +55,7 @@ export function DatasetsPage() {
   const [search, setSearch] = useState("");
   const [type, setType] = useState("all");
   const [sort, setSort] = useState<"newest" | "name" | "size">("newest");
+  const [previewRow, setPreviewRow] = useState<DatasetRow | null>(null);
 
   const listQuery = useQuery({
     queryKey: ["dataset-library"],
@@ -296,23 +299,28 @@ export function DatasetsPage() {
                   {filtered.map((row) => (
                     <tr key={row.id}>
                       <td>
-                        <span className="table-file">
+                        <button
+                          type="button"
+                          className="table-file table-file-button"
+                          onClick={() => setPreviewRow(row)}
+                          aria-label={`Preview ${row.filename || "dataset"}`}
+                        >
                           <FileSpreadsheet size={16} /> {row.filename || "Unnamed dataset"}
-                        </span>
+                        </button>
                       </td>
                       <td>{row.file_type || "—"}</td>
                       <td>{row.row_count ?? "—"}</td>
                       <td>{formatBytes(row.file_size)}</td>
                       <td>{formatDate(row.created_at)}</td>
                       <td>
-                        <Link
-                          to="/datasets/$datasetId"
-                          params={{ datasetId: row.id }}
-                          className="dataset-link"
-                          aria-label={`Open ${row.filename || "dataset"}`}
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`Preview ${row.filename || "dataset"}`}
+                          onClick={() => setPreviewRow(row)}
                         >
-                          Open <ChevronRight size={15} />
-                        </Link>
+                          <Eye size={15} />
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -330,6 +338,14 @@ export function DatasetsPage() {
           records returned by the API.
         </span>
       </div>
+
+      <DatasetPreviewDialog
+        dataset={previewRow}
+        open={!!previewRow}
+        onOpenChange={(v) => {
+          if (!v) setPreviewRow(null);
+        }}
+      />
 
       <ConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
     </>

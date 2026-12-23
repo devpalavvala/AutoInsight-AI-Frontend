@@ -552,14 +552,7 @@ export function ForecastStudio() {
                     <AlertTriangle size={30} />
                   </span>
                   <h2>No forecast data returned</h2>
-                  <p>
-                    The endpoint responded but contained no historical or forecast series. See the
-                    raw response.
-                  </p>
-                  <details className="result-raw">
-                    <summary>Raw response</summary>
-                    <pre className="result-json">{JSON.stringify(result.raw, null, 2)}</pre>
-                  </details>
+                  <p>The endpoint responded but contained no historical or forecast series.</p>
                 </section>
               ) : (
                 <>

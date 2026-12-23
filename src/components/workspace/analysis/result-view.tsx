@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, Braces } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 
 // Generic renderer for real backend payloads. It never invents fields: it
 // inspects the JSON the API returned and chooses the richest faithful view —
@@ -502,14 +502,6 @@ function sectionEntries(data: Json): [string, Json][] | null {
 
 /* ---------------- top-level ---------------- */
 
-function JsonFallback({ value }: { value: Json }) {
-  return (
-    <pre className="result-json">
-      <Braces size={14} /> {JSON.stringify(value, null, 2)}
-    </pre>
-  );
-}
-
 export function ResultView({ data }: { data: Json }) {
   const view = useMemo(() => {
     const matrix = toMatrix(data);
@@ -554,12 +546,8 @@ export function ResultView({ data }: { data: Json }) {
           v &&
           typeof v === "object" &&
           Object.keys(v as object).length === 0 && (
-            <p className="result-note">The endpoint returned an empty result.</p>
+            <p className="result-note">Empty result.</p>
           )}
-        <details className="result-raw">
-          <summary>Raw response</summary>
-          <JsonFallback value={data} />
-        </details>
       </>
     );
   }, [data]);

@@ -933,13 +933,13 @@ function InsightsChat({ datasetId, configured }: { datasetId: string; configured
   return (
     <>
       <div className="insights-sidebar">
+        <KnowledgePanel datasetId={datasetId} />
         <SessionSidebar
           datasetId={datasetId}
           activeId={sessionId}
           onSelect={selectSession}
           onNew={newConversation}
         />
-        <KnowledgePanel datasetId={datasetId} />
       </div>
 
       <section className="panel chat-panel analyst-chat">
@@ -1181,9 +1181,8 @@ export function InsightsPage() {
         <Info size={16} />
         <span>
           <AlertTriangle size={14} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-          One chat, three engines: the query engine answers deterministic analytics (not SQL),
-          vector search returns evidence passages, and the AI Analyst handles conversation with
-          saved sessions. Routing is heuristic — precise analytical phrasing works best.
+          Ask anything about your dataset — questions are answered automatically with the best
+          available analysis, evidence search, or AI response.
         </span>
       </div>
 
