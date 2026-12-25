@@ -31,7 +31,16 @@ import {
   type EndpointInfo,
 } from "@/lib/api/analysis";
 import { EndpointError, ResultView } from "./result-view";
-import { useRefreshOnActivate } from "../use-activate-refresh";
+import { CleaningPanel, OriginalDataPanel } from "./cleaning-panel";
+import {
+  DatasetSourceBadge,
+  DatasetVersionSelector,
+  useDatasetSource,
+  useDatasetVersion,
+  datasetVersionLabel,
+  type DatasetVersion,
+} from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 
 /* ---------- per-endpoint result card ---------- */
 
@@ -89,14 +98,16 @@ function EndpointCard({
   ep,
   datasetId,
   active,
+  datasetVersion,
 }: {
   ep: EndpointInfo;
   datasetId: string;
   active: boolean;
+  datasetVersion: DatasetVersion;
 }) {
   const query = useQuery({
-    queryKey: ["analysis-result", datasetId, ep.method, ep.path],
-    queryFn: () => runEndpoint(ep),
+    queryKey: ["analysis-result", datasetId, datasetVersion, ep.method, ep.path],
+    queryFn: () => runEndpoint(ep, datasetVersion),
     enabled: active,
     staleTime: Infinity,
     retry: 1,
@@ -110,6 +121,11 @@ function EndpointCard({
         {ep.summary && <p>{ep.summary}</p>}
       </header>
       <div className="endpoint-body">
+        <span
+          className={`source-badge ${datasetVersion === "cleaned" ? "source-cleaned" : "source-original"}`}
+        >
+          Source: {datasetVersionLabel(datasetVersion)}
+        </span>
         {query.isPending && (
           <div className="endpoint-loading">
             <Loader2 size={18} className="spin" /> Running analysis…
@@ -128,11 +144,15 @@ export function AnalysisWorkspace() {
   const backend = useBackend();
   const { configured, doc, datasets } = backend;
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/analysis", ["analysis-result"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
-  const [tab, setTab] = useState<AnalysisTab>("overview");
-  const [datasetId, setDatasetId] = useState<string>("");
-  const [runDataset, setRunDataset] = useState<string | null>(null);
+  const [tab, setTab] = useState<AnalysisTab>("cleaning");
+  const [datasetId, setDatasetId] = usePersistentState<string>("page-state:analysis:dataset", "");
+  const [runSelection, setRunSelection] = usePersistentState<{
+    datasetId: string;
+    version: DatasetVersion;
+  } | null>("page-state:analysis:run", null);
+  const [datasetVersion, setDatasetVersion] = useDatasetVersion(datasetId);
+  const datasetSource = useDatasetSource(datasetId);
 
   const openapiQuery = {
     isPending: backend.openapiPending,
@@ -142,7 +162,7 @@ export function AnalysisWorkspace() {
   const datasetsQuery = { isPending: backend.datasetsPending };
   const refreshing =
     useIsFetching({ queryKey: ["openapi"] }) + useIsFetching({ queryKey: ["datasets"] }) > 0;
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const selectedDataset = datasetId;
 
   const endpoints = useMemo(
     () => (doc && selectedDataset ? datasetEndpoints(doc, selectedDataset) : []),
@@ -150,13 +170,16 @@ export function AnalysisWorkspace() {
   );
 
   const tabEndpoints = useMemo(() => endpointsForTab(endpoints, tab), [endpoints, tab]);
-  const runActive = runDataset === selectedDataset;
+  const runActive =
+    runSelection?.datasetId === selectedDataset && runSelection.version === datasetVersion;
 
   const runAnalysis = () => {
     if (!selectedDataset) return;
-    setRunDataset(selectedDataset);
+    setRunSelection({ datasetId: selectedDataset, version: datasetVersion });
     // Results are cached per endpoint; a re-run refetches them explicitly.
-    queryClient.invalidateQueries({ queryKey: ["analysis-result", selectedDataset] });
+    queryClient.invalidateQueries({
+      queryKey: ["analysis-result", selectedDataset, datasetVersion],
+    });
   };
 
   const refreshAll = () => {
@@ -167,11 +190,13 @@ export function AnalysisWorkspace() {
 
   const status = !configured
     ? { label: "Not connected", tone: "neutral" as const }
-    : openapiQuery.isError
-      ? { label: "Schema unreachable", tone: "error" as const }
-      : openapiQuery.isPending
-        ? { label: "Inspecting schema…", tone: "neutral" as const }
-        : { label: `${endpoints.length} dataset endpoints`, tone: "ok" as const };
+    : !selectedDataset
+      ? { label: "Select a dataset", tone: "neutral" as const }
+      : openapiQuery.isError
+        ? { label: "Schema unreachable", tone: "error" as const }
+        : openapiQuery.isPending
+          ? { label: "Inspecting schema…", tone: "neutral" as const }
+          : { label: `${endpoints.length} dataset endpoints`, tone: "ok" as const };
 
   return (
     <>
@@ -202,7 +227,10 @@ export function AnalysisWorkspace() {
         <div>
           <Database size={17} />
           <Select value={selectedDataset} onValueChange={setDatasetId} disabled={!datasets.length}>
-            <SelectTrigger className="dataset-select" aria-label="Select dataset">
+            <SelectTrigger
+              className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+              aria-label="Select dataset"
+            >
               <SelectValue
                 placeholder={datasetsQuery.isPending ? "Loading datasets…" : "Select a dataset"}
               />
@@ -215,8 +243,20 @@ export function AnalysisWorkspace() {
               ))}
             </SelectContent>
           </Select>
-          <span className={`status-dot ${status.tone === "ok" ? "" : "neutral"}`} />
-          <span>{status.label}</span>
+          <span className={`status-dot ${status.tone === "ok" ? "ok" : "neutral"}`} />
+          <DatasetSourceBadge datasetId={selectedDataset} version={datasetVersion} />
+          {selectedDataset && (
+            <DatasetVersionSelector
+              datasetId={selectedDataset}
+              value={datasetVersion}
+              onChange={(next) => {
+                setDatasetVersion(next);
+                setRunSelection(null);
+              }}
+              hasCleaned={datasetSource.hasCleaned}
+              loading={datasetSource.loading}
+            />
+          )}
         </div>
         <div className="toolbar-actions">
           <button
@@ -238,12 +278,35 @@ export function AnalysisWorkspace() {
             className={tab === t.id ? "selected" : ""}
             onClick={() => setTab(t.id)}
           >
-            {t.label}
+            {t.id === "cleaning"
+              ? datasetVersion === "cleaned"
+                ? "Data Cleaning"
+                : "Original / Uncleaned Data"
+              : t.label}
           </button>
         ))}
       </div>
 
-      <div role="tabpanel" aria-label={ANALYSIS_TABS.find((t) => t.id === tab)?.label}>
+      {tab === "cleaning" && selectedDataset ? (
+        <div className="endpoint-grid cleaning-panel-under-tabs">
+          {datasetVersion === "cleaned" ? (
+            <CleaningPanel datasetId={selectedDataset} />
+          ) : (
+            <OriginalDataPanel datasetId={selectedDataset} />
+          )}
+        </div>
+      ) : null}
+
+      <div
+        role="tabpanel"
+        aria-label={
+          tab === "cleaning"
+            ? datasetVersion === "cleaned"
+              ? "Data Cleaning"
+              : "Original / Uncleaned Data"
+            : ANALYSIS_TABS.find((t) => t.id === tab)?.label
+        }
+      >
         {!configured || openapiQuery.isPending ? (
           <section className="panel large-empty tool-empty">
             <span className="empty-icon">
@@ -286,7 +349,7 @@ export function AnalysisWorkspace() {
                 : "Waiting for schema."}
             </p>
           </section>
-        ) : tabEndpoints.length === 0 ? (
+        ) : tab === "cleaning" ? null : tabEndpoints.length === 0 ? (
           <section className="panel large-empty tool-empty">
             <span className="empty-icon">
               <Info size={30} />
@@ -323,10 +386,11 @@ export function AnalysisWorkspace() {
           <div className="endpoint-grid">
             {tabEndpoints.map((ep) => (
               <EndpointCard
-                key={`${ep.method} ${ep.path}`}
+                key={`${datasetVersion}-${ep.method}-${ep.path}`}
                 ep={ep}
                 datasetId={selectedDataset}
                 active={runActive}
+                datasetVersion={datasetVersion}
               />
             ))}
           </div>
@@ -336,8 +400,9 @@ export function AnalysisWorkspace() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Results are produced by the analytics service. Cleaning previews describe computed results
-          — they do not modify stored data unless a change is explicitly saved.
+          Results are produced by the analytics service on your selected dataset. When a cleaned
+          dataset has been saved, every engine uses it automatically; otherwise the original
+          uploaded data is used.
         </span>
       </div>
 

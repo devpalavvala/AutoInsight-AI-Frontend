@@ -93,7 +93,7 @@ export type AnalysisTab = "overview" | "cleaning" | "eda" | "stats" | "patterns"
 
 export const ANALYSIS_TABS: { id: AnalysisTab; label: string }[] = [
   { id: "overview", label: "Overview" },
-  { id: "cleaning", label: "Data Cleaning" },
+  { id: "cleaning", label: "Original / Uncleaned Data" },
   { id: "eda", label: "Exploratory Data Analysis" },
   { id: "stats", label: "Statistical Intelligence" },
   { id: "patterns", label: "Pattern Detection" },
@@ -159,10 +159,17 @@ export function datasetListEndpoints(doc: OpenApiDoc): EndpointInfo[] {
  * declares no request body (e.g. the backend's /clean operation). Operations
  * with bodies or destructive methods are surfaced but never auto-executed.
  */
-export async function runEndpoint(ep: EndpointInfo): Promise<unknown> {
-  if (ep.method === "GET") return apiFetch(ep.concretePath);
+export async function runEndpoint(
+  ep: EndpointInfo,
+  datasetVersion: "raw" | "cleaned" = "raw",
+): Promise<unknown> {
+  const withVersion = (path: string) => {
+    const separator = path.includes("?") ? "&" : "?";
+    return `${path}${separator}dataset_version=${datasetVersion}`;
+  };
+  if (ep.method === "GET") return apiFetch(withVersion(ep.concretePath));
   if (ep.method === "POST" && !ep.hasRequestBody) {
-    return apiFetch(ep.concretePath, { method: "POST" });
+    return apiFetch(withVersion(ep.concretePath), { method: "POST" });
   }
   throw new Error("This operation requires input and is not run automatically.");
 }

@@ -18,7 +18,7 @@ import { navigation } from "./navigation";
 import { useCurrentUser, userLabel } from "@/lib/api/auth";
 import { getApiConfig } from "@/lib/api/client";
 import { formatDate } from "@/lib/api/datasets";
-import { useWorkspaceActivity } from "./use-activity";
+import { useWorkspaceActivity, type ActivityItem } from "./use-activity";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 export function Brand() {
@@ -33,6 +33,85 @@ export function Brand() {
     </span>
   );
 }
+
+function NotificationPopup({
+  signedIn,
+  activity,
+  selectedKey,
+  onSelect,
+  onClose,
+}: {
+  signedIn: boolean;
+  activity: ActivityItem[];
+  selectedKey: string | null;
+  onSelect: (key: string) => void;
+  onClose: () => void;
+}) {
+  const selected = activity.find((item) => item.key === selectedKey) ?? activity[0];
+
+  return (
+    <div className="notification-popup" role="dialog" aria-label="Notifications">
+      <div className="notification-popup-header">
+        <div>
+          <strong>Notifications</strong>
+          <span>Recent workspace activity</span>
+        </div>
+        <button className="notification-close" onClick={onClose} aria-label="Close notifications">
+          <X size={16} />
+        </button>
+      </div>
+      {!signedIn ? (
+        <div className="notification-empty">
+          <Bell size={28} />
+          <strong>Sign in to see activity</strong>
+          <span>Dataset uploads and trained models will appear here.</span>
+        </div>
+      ) : activity.length === 0 ? (
+        <div className="notification-empty">
+          <Bell size={28} />
+          <strong>You’re all caught up</strong>
+          <span>No recent workspace activity.</span>
+        </div>
+      ) : (
+        <>
+          <ul className="notification-items">
+            {activity.slice(0, 8).map((item) => (
+              <li key={item.key}>
+                <button
+                  className={`notification-item ${selected?.key === item.key ? "selected" : ""}`}
+                  onClick={() => onSelect(item.key)}
+                >
+                  <span className="activity-icon">
+                    <item.icon size={15} />
+                  </span>
+                  <span className="activity-text">
+                    <strong>{item.title}</strong>
+                    <span>{item.detail}</span>
+                  </span>
+                  <time>{formatDate(item.at)}</time>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {selected && (
+            <div className="notification-details">
+              <span className="notification-details-label">Details</span>
+              <strong>{selected.title}</strong>
+              <p>{selected.detail || "No additional details available."}</p>
+              <time>{formatDate(selected.at)}</time>
+              {selected.to && (
+                <Link className="notification-open" to={selected.to} onClick={onClose}>
+                  Open <ArrowUpRight size={13} />
+                </Link>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function WorkspaceShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const [collapsed, setCollapsed] = useState(false);
@@ -43,6 +122,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const [activeResult, setActiveResult] = useState(0);
   const navigate = useNavigate();
   const [notifications, setNotifications] = useState(false);
+  const [selectedNotification, setSelectedNotification] = useState<string | null>(null);
+  const notificationRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   // Keep-alive: visited routes stay mounted (hidden) so local UI state —
   // chat messages, expanded sections, form inputs, scroll — survives
@@ -65,7 +146,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     return Number.isFinite(t) && t > lastSeen;
   }).length;
   const openNotifications = () => {
-    setNotifications(true);
+    setNotifications((open) => !open);
+    setSelectedNotification((selected) => selected ?? activity[0]?.key ?? null);
     const now = Date.now();
     setLastSeen(now);
     try {
@@ -74,6 +156,14 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       /* storage unavailable */
     }
   };
+  useEffect(() => {
+    if (!notifications) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!notificationRef.current?.contains(event.target as Node)) setNotifications(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, [notifications]);
   const user = userLabel(meQuery.data);
   // Auth token lives in localStorage — unreadable during SSR. Report
   // signed-out until mounted so server and client render identically.
@@ -243,18 +333,30 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 {dark ? <Sun size={18} /> : <Moon size={18} />}
               </button>
             )}
-            <button
-              className="icon-button notification-button"
-              aria-label={
-                unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"
-              }
-              onClick={openNotifications}
-            >
-              <Bell size={18} />
-              {unreadCount > 0 && (
-                <span className="notif-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>
+            <div className="notification-anchor" ref={notificationRef}>
+              <button
+                className="icon-button notification-button"
+                aria-label={
+                  unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"
+                }
+                aria-expanded={notifications}
+                onClick={openNotifications}
+              >
+                <Bell size={18} />
+                {unreadCount > 0 && (
+                  <span className="notif-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>
+                )}
+              </button>
+              {notifications && (
+                <NotificationPopup
+                  signedIn={activitySignedIn}
+                  activity={activity}
+                  selectedKey={selectedNotification}
+                  onSelect={setSelectedNotification}
+                  onClose={() => setNotifications(false)}
+                />
               )}
-            </button>
+            </div>
             <span className="topbar-divider" />
             <Link
               to={signedIn ? "/settings" : "/login"}
@@ -282,7 +384,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         <footer className="workspace-footer">
           <span>© 2026 AutoInsight AI</span>
           <span>
-            <span className={`status-dot ${signedIn ? "" : "neutral"}`} />{" "}
+            <span className={`status-dot ${signedIn ? "ok" : "neutral"}`} />{" "}
             {signedIn ? "Signed in" : "Not signed in"} <span className="footer-divider">|</span>{" "}
             Designed for discovery
           </span>
@@ -338,57 +440,6 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               <kbd>↵</kbd> open
             </span>
           </div>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={notifications} onOpenChange={setNotifications}>
-        <DialogContent className="notif-dialog">
-          <DialogTitle>Notifications</DialogTitle>
-          <DialogDescription>Recent activity in your workspace.</DialogDescription>
-          {!activitySignedIn ? (
-            <div className="modal-empty">
-              <Bell size={32} />
-              <h3>Sign in to see activity</h3>
-              <p>Dataset uploads and trained models will appear here.</p>
-            </div>
-          ) : activity.length === 0 ? (
-            <div className="modal-empty">
-              <Bell size={32} />
-              <h3>You’re all caught up</h3>
-              <p>No recent activity — uploads and trained models will appear here.</p>
-            </div>
-          ) : (
-            <ul className="activity-list notif-list">
-              {activity.slice(0, 10).map((item) => {
-                const inner = (
-                  <>
-                    <span className="activity-icon">
-                      <item.icon size={15} />
-                    </span>
-                    <span className="activity-text">
-                      <strong>{item.title}</strong>
-                      <span>{item.detail}</span>
-                    </span>
-                    <time>{formatDate(item.at)}</time>
-                  </>
-                );
-                return (
-                  <li key={item.key}>
-                    {item.to ? (
-                      <Link
-                        to={item.to}
-                        className="activity-item"
-                        onClick={() => setNotifications(false)}
-                      >
-                        {inner}
-                      </Link>
-                    ) : (
-                      <div className="activity-item">{inner}</div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
         </DialogContent>
       </Dialog>
     </div>

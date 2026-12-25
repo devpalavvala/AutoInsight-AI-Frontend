@@ -1,8 +1,8 @@
 import { useMemo } from "react";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AlertTriangle, Crown, Info } from "lucide-react";
 import type { TrainingResult, CandidateModel } from "@/lib/api/automl";
 import { metricLabel } from "@/lib/utils";
+import { PlotlyFigure, type PlotlyFigureData } from "../visualizations/plotly-figure";
 
 /* ---------- helpers ---------- */
 
@@ -103,48 +103,36 @@ function ComparisonChart({
   result: TrainingResult;
   metricKey: string | null;
 }) {
-  const data = result.candidates
-    .map((c) => ({ name: c.name, score: candidateScore(c, metricKey), status: c.status }))
-    .filter((d): d is { name: string; score: number; status: string } => d.score !== null)
-    .slice(0, 12);
-  if (data.length < 2) return null;
+  const figure = useMemo<PlotlyFigureData | null>(() => {
+    const data = result.candidates
+      .map((c) => ({ name: c.name, score: candidateScore(c, metricKey), status: c.status }))
+      .filter((d): d is { name: string; score: number; status: string } => d.score !== null)
+      .slice(0, 12);
+    if (data.length < 2) return null;
+    const metric = metricKey ? metricLabel(metricKey) : "Score";
+    return {
+      data: [
+        {
+          type: "bar",
+          x: data.map((d) => d.name),
+          y: data.map((d) => d.score),
+          marker: { color: "#6366f1" },
+          hovertemplate: "%{x}<br>%{y:.4f}<extra></extra>",
+        },
+      ],
+      layout: {
+        margin: { l: 55, r: 12, t: 30, b: 80 },
+        font: { size: 10 },
+        showlegend: false,
+        xaxis: { tickangle: -35, tickfont: { size: 9 } },
+        yaxis: { title: { text: metric, font: { size: 9 } }, tickfont: { size: 10 } },
+      },
+    };
+  }, [result.candidates, metricKey]);
+  if (!figure) return null;
   return (
     <div className="viz-chart">
-      <ResponsiveContainer width="100%" height={240}>
-        <BarChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="name"
-            tick={{ fontSize: 9, fill: "var(--muted-foreground)" }}
-            interval={0}
-            angle={-25}
-            textAnchor="end"
-            height={60}
-          />
-          <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={52} />
-          <Tooltip
-            content={({ active, payload, label }) =>
-              active && payload?.length ? (
-                <div className="chart-tooltip">
-                  <strong>{label}</strong>
-                  {payload.map((p, i) => (
-                    <div key={i}>
-                      <span style={{ color: p.color }}>{p.name}</span>: {fmtMetric(Number(p.value))}
-                    </div>
-                  ))}
-                </div>
-              ) : null
-            }
-          />
-          <Bar
-            dataKey="score"
-            name={metricKey ?? "score"}
-            fill="var(--primary)"
-            radius={[3, 3, 0, 0]}
-            maxBarSize={40}
-          />
-        </BarChart>
-      </ResponsiveContainer>
+      <PlotlyFigure figure={figure} height={280} />
     </div>
   );
 }
@@ -238,8 +226,38 @@ function CandidatesTable({
 
 function ConfusionMatrix({ matrix }: { matrix: NonNullable<TrainingResult["confusionMatrix"]> }) {
   const max = Math.max(...matrix.values.flat(), 1);
+  const figure = useMemo<PlotlyFigureData>(() => {
+    const height = Math.max(220, matrix.labels.length * 44 + 80);
+    return {
+      data: [
+        {
+          type: "heatmap",
+          z: matrix.values,
+          x: matrix.labels,
+          y: matrix.labels,
+          text: matrix.values.map((row) => row.map((v) => String(v))),
+          texttemplate: "%{text}",
+          textfont: { size: 11 },
+          colorscale: [
+            [0, "rgba(99, 102, 241, 0.06)"],
+            [1, "#6366f1"],
+          ],
+          hovertemplate: "actual %{y}<br>predicted %{x}<br>count %{z}<extra></extra>",
+        },
+      ],
+      layout: {
+        height,
+        margin: { l: 90, r: 20, t: 20, b: 60 },
+        font: { size: 10 },
+        xaxis: { title: { text: "Predicted", font: { size: 9 } }, tickangle: -30 },
+        yaxis: { title: { text: "Actual", font: { size: 9 } }, autorange: "reversed" },
+      },
+    };
+  }, [matrix]);
   return (
-    <div className="result-table-wrap">
+    <>
+      <PlotlyFigure figure={figure} height={Math.max(220, matrix.labels.length * 44 + 80)} />
+      <div className="result-table-wrap">
       <table className="result-table heatmap">
         <thead>
           <tr>
@@ -270,7 +288,8 @@ function ConfusionMatrix({ matrix }: { matrix: NonNullable<TrainingResult["confu
           ))}
         </tbody>
       </table>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -330,37 +349,45 @@ function ImportanceChart({
   title: string;
   items: { name: string; value: number }[];
 }) {
-  const data = [...items]
-    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
-    .slice(0, 15)
-    .reverse();
-  if (!data.length) return null;
+  const count = useMemo(() => {
+    const data = [...items]
+      .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+      .slice(0, 15);
+    return data.length;
+  }, [items]);
+  const figure = useMemo<PlotlyFigureData | null>(() => {
+    const data = [...items]
+      .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+      .slice(0, 15)
+      .reverse();
+    if (!data.length) return null;
+    return {
+      data: [
+        {
+          type: "bar",
+          orientation: "h",
+          y: data.map((d) => d.name),
+          x: data.map((d) => d.value),
+          marker: {
+            color: data.map((d) => (d.value < 0 ? "#f59e0b" : "#6366f1")),
+          },
+          hovertemplate: "%{y}<br>%{x:.4f}<extra></extra>",
+        },
+      ],
+      layout: {
+        title: { text: title, font: { size: 12 } },
+        margin: { l: 130, r: 40, t: 34, b: 40 },
+        font: { size: 10 },
+        showlegend: false,
+        xaxis: { zeroline: true, tickfont: { size: 9 } },
+        yaxis: { automargin: true, tickfont: { size: 9 } },
+      },
+    };
+  }, [title, items]);
+  if (!figure) return null;
   return (
     <div className="viz-chart">
-      <h4 className="chart-subtitle">{title}</h4>
-      <ResponsiveContainer width="100%" height={Math.max(180, data.length * 26)}>
-        <BarChart data={data} layout="vertical" margin={{ top: 4, right: 30, left: 10, bottom: 4 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" horizontal={false} />
-          <XAxis type="number" tick={{ fontSize: 9, fill: "var(--muted-foreground)" }} />
-          <YAxis
-            type="category"
-            dataKey="name"
-            tick={{ fontSize: 9, fill: "var(--muted-foreground)" }}
-            width={110}
-          />
-          <Tooltip
-            content={({ active, payload }) =>
-              active && payload?.length ? (
-                <div className="chart-tooltip">
-                  <strong>{payload[0]?.payload?.name}</strong>
-                  <div>{fmtMetric(Number(payload[0]?.value))}</div>
-                </div>
-              ) : null
-            }
-          />
-          <Bar dataKey="value" fill="var(--primary)" radius={[0, 3, 3, 0]} maxBarSize={18} />
-        </BarChart>
-      </ResponsiveContainer>
+      <PlotlyFigure figure={figure} height={Math.max(220, count * 26)} />
     </div>
   );
 }

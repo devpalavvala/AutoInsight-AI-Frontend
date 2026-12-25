@@ -97,7 +97,12 @@ function refreshSession(): Promise<boolean> {
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
       if (!response.ok) {
-        clearApiConfig();
+        // Only a definitive auth rejection (400/401/403) means the session is
+        // truly dead. Transient failures — cold starts, 5xx, gateway errors —
+        // must NOT log the user out; the next request will retry the refresh.
+        if ([400, 401, 403].includes(response.status)) {
+          clearApiConfig();
+        }
         return false;
       }
       const body = (await response.json()) as Record<string, unknown>;

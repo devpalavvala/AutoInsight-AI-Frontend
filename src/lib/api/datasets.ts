@@ -1,4 +1,4 @@
-import { apiFetch } from "./client";
+import { apiFetch, apiFetchBlob, ApiError } from "./client";
 
 // Module 29 — dataset management, ported from the supplied frontend patch and
 // adapted to the shared authenticated client. Verified endpoints:
@@ -52,6 +52,11 @@ export interface DatasetRow {
   column_count: number | null;
   created_at: string | null;
   status: string | null;
+  /** True when the dataset has a persisted cleaned file in storage. */
+  has_cleaned: boolean;
+  cleaned_row_count: number | null;
+  cleaned_column_count: number | null;
+  cleaned_at: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -94,6 +99,12 @@ export async function listDatasets(): Promise<DatasetRow[]> {
         column_count: pickNum("column_count", "columns", "num_columns") ?? null,
         created_at: pickStr("created_at", "uploaded_at", "createdAt", "timestamp") ?? null,
         status: pickStr("status", "state") ?? null,
+        has_cleaned:
+          typeof obj["cleaned_storage_path"] === "string" &&
+          (obj["cleaned_storage_path"] as string).length > 0,
+        cleaned_row_count: pickNum("cleaned_row_count", "clean_rows") ?? null,
+        cleaned_column_count: pickNum("cleaned_column_count", "clean_columns") ?? null,
+        cleaned_at: pickStr("cleaned_at", "cleanedAt") ?? null,
         raw: obj,
       } satisfies DatasetRow;
     })
@@ -142,8 +153,15 @@ export interface DatasetPreview {
   raw: Record<string, unknown>;
 }
 
-export async function previewDataset(id: string): Promise<DatasetPreview> {
-  const data = unwrap(await apiFetch(`/api/v1/analysis/cloud/datasets/${datasetId(id)}/preview`));
+export async function previewDataset(
+  id: string,
+  datasetVersion: "raw" | "cleaned" = "raw",
+): Promise<DatasetPreview> {
+  const data = unwrap(
+    await apiFetch(
+      `/api/v1/analysis/cloud/datasets/${datasetId(id)}/preview?dataset_version=${datasetVersion}`,
+    ),
+  );
   // Tolerant field discovery — backends vary: column_names|columns|fields,
   // preview|data|sample|rows(array), objects or positional arrays.
   const returnedId = data["dataset_id"] ?? data["id"];
@@ -211,13 +229,158 @@ export async function previewDataset(id: string): Promise<DatasetPreview> {
   };
 }
 
-export async function runDatasetAnalysis(id: string, mode: "profile" | "eda"): Promise<unknown> {
-  const data = unwrap(await apiFetch(`/api/v1/analysis/datasets/${datasetId(id)}/${mode}`));
+export async function runDatasetAnalysis(
+  id: string,
+  mode: "profile" | "eda",
+  datasetVersion: "raw" | "cleaned" = "raw",
+): Promise<unknown> {
+  const data = unwrap(
+    await apiFetch(
+      `/api/v1/analysis/datasets/${datasetId(id)}/${mode}?dataset_version=${datasetVersion}`,
+    ),
+  );
   const result = data[mode === "profile" ? "profile" : "eda_results"] ?? data[mode];
   if (data["dataset_id"] !== undefined && data["dataset_id"] !== id)
     throw new Error("Analysis result did not match the requested dataset.");
   if (result === undefined || result === null) throw new Error("Analysis result is missing.");
   return result;
+}
+
+/* ---------- persisted data cleaning ---------- */
+
+export interface CleanedInfo {
+  storagePath: string | null;
+  filename: string | null;
+  fileFormat: string | null;
+  rowCount: number | null;
+  columnCount: number | null;
+  cleanedAt: string | null;
+}
+
+/** Collect the dataset record plus every nested object that mentions cleaning
+ * (has a key starting with "clean") — cleaned_* fields may live inside
+ * cleaned_file / metadata / details sub-objects. */
+function cleanedScopes(root: Record<string, unknown> | null): Record<string, unknown>[] {
+  const scopes: Record<string, unknown>[] = [];
+  const walk = (node: unknown, depth: number) => {
+    if (depth > 5 || !node || typeof node !== "object" || Array.isArray(node)) return;
+    const obj = node as Record<string, unknown>;
+    let mentionsClean = false;
+    for (const [k, v] of Object.entries(obj)) {
+      if (/^clean/i.test(k)) {
+        mentionsClean = true;
+        // The value of a clean* key (e.g. cleaned_file:{...}) is itself a scope.
+        if (v && typeof v === "object" && !Array.isArray(v)) scopes.push(v as Record<string, unknown>);
+      }
+    }
+    if (mentionsClean) scopes.push(obj);
+    for (const v of Object.values(obj)) walk(v, depth + 1);
+  };
+  if (root) walk(root, 0);
+  return scopes;
+}
+
+function pickFromScopes(
+  scopes: Record<string, unknown>[],
+  keys: string[],
+  type: "string" | "number",
+): string | number | null {
+  const lowered = keys.map((k) => k.toLowerCase());
+  for (const scope of scopes) {
+    for (const [k, v] of Object.entries(scope)) {
+      if (!lowered.includes(k.toLowerCase())) continue;
+      if (type === "string" ? typeof v === "string" && v : typeof v === "number" && Number.isFinite(v))
+        return v as string | number;
+    }
+  }
+  return null;
+}
+
+/** Extract cleaned-dataset metadata from a dataset record (list row, detail
+ * payload, or nested under dataset/data/metadata/cleaned_file). Generic keys
+ * like filename/row_count are only trusted inside cleaning-scoped objects so
+ * the original dataset's own fields are never mistaken for cleaned ones. */
+export function getCleanedInfo(metadata: Record<string, unknown> | null | undefined): CleanedInfo {
+  const inner = asRecord(metadata?.["dataset"]) ?? asRecord(metadata?.["data"]) ?? metadata ?? null;
+  const scopes = cleanedScopes(inner);
+  const str = (...keys: string[]) => {
+    const v = pickFromScopes(scopes, keys, "string");
+    return typeof v === "string" ? v : null;
+  };
+  const num = (...keys: string[]) => {
+    const v = pickFromScopes(scopes, keys, "number");
+    return typeof v === "number" ? v : null;
+  };
+  return {
+    storagePath: str("cleaned_storage_path", "clean_storage_path", "storage_path", "file_path"),
+    filename: str("cleaned_filename", "clean_filename", "filename"),
+    fileFormat: str("cleaned_file_format", "clean_file_format", "file_format", "format"),
+    rowCount: num("cleaned_row_count", "clean_row_count", "row_count", "rows"),
+    columnCount: num("cleaned_column_count", "clean_column_count", "column_count", "columns"),
+    cleanedAt: str("cleaned_at", "cleanedat", "cleaned_timestamp"),
+  };
+}
+
+export function hasCleanedDataset(metadata: Record<string, unknown> | null | undefined): boolean {
+  return !!getCleanedInfo(metadata).storagePath;
+}
+
+export interface CleanDatasetResult {
+  success: boolean;
+  cleaningReport: unknown;
+  cleanedPreview: unknown;
+  cleanedFile: Record<string, unknown> | null;
+  raw: Record<string, unknown>;
+}
+
+/** POST /clean — runs cleaning AND persists the cleaned CSV to storage.
+ * Rerunning replaces the previously cleaned dataset. */
+export async function cleanDataset(id: string): Promise<CleanDatasetResult> {
+  const data = unwrap(
+    await apiFetch(`/api/v1/analysis/datasets/${datasetId(id)}/clean`, { method: "POST" }),
+  );
+  const file = asRecord(data["cleaned_file"]);
+  return {
+    success: data["success"] !== false,
+    cleaningReport: data["cleaning_report"] ?? null,
+    cleanedPreview: data["cleaned_preview"] ?? null,
+    cleanedFile: file,
+    raw: data,
+  };
+}
+
+/** Filename from a Content-Disposition header, RFC 5987 aware. */
+export function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const star = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(header);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ""));
+    } catch {
+      /* fall through */
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain?.[1]?.trim() || null;
+}
+
+/** GET /cleaned/download — streams the persisted cleaned CSV. */
+export async function downloadCleanedDataset(
+  id: string,
+): Promise<{ blob: Blob; filename: string }> {
+  try {
+    const { blob, headers } = await apiFetchBlob(
+      `/api/v1/analysis/datasets/${datasetId(id)}/cleaned/download`,
+    );
+    const filename =
+      filenameFromDisposition(headers.get("Content-Disposition")) ?? "dataset_cleaned.csv";
+    return { blob, filename };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) {
+      throw new Error("This dataset has not been cleaned yet.");
+    }
+    throw e;
+  }
 }
 
 export function fileTypeOf(row: { file_type?: string | null; filename?: string | null }): string {

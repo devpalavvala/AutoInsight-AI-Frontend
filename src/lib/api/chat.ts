@@ -23,14 +23,29 @@ export interface AskResult {
   raw: Record<string, unknown>;
 }
 
+export function buildChatRequestBody(
+  question: string,
+  opts: { sessionId?: string | null; topK?: number; datasetVersion?: "raw" | "cleaned" } = {},
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    question,
+    dataset_version: opts.datasetVersion ?? "raw",
+  };
+  if (opts.sessionId) body["session_id"] = opts.sessionId;
+  if (opts.topK !== undefined) body["top_k"] = opts.topK;
+  return body;
+}
+
 export async function askDataset(
   datasetId: string,
   question: string,
-  opts: { sessionId?: string | null; topK?: number } = {},
+  opts: {
+    sessionId?: string | null;
+    topK?: number;
+    datasetVersion?: "raw" | "cleaned";
+  } = {},
 ): Promise<AskResult> {
-  const body: Record<string, unknown> = { question };
-  if (opts.sessionId) body["session_id"] = opts.sessionId;
-  if (opts.topK !== undefined) body["top_k"] = opts.topK;
+  const body = buildChatRequestBody(question, opts);
   const data = (await apiFetch(`${BASE}/${enc(datasetId)}/ask`, {
     method: "POST",
     body: JSON.stringify(body),

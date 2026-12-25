@@ -39,14 +39,12 @@ import {
   uploadDataset,
   validateDatasetFile,
 } from "@/lib/api/datasets";
-import { useRefreshOnActivate } from "../use-activate-refresh";
 
 export function DatasetsPage() {
   const backend = useBackend();
   const { configured } = backend;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/datasets", ["dataset-library"]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [file, setFile] = useState<File | null>(null);

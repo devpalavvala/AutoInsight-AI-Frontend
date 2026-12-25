@@ -360,7 +360,7 @@ export function SettingsPage() {
             </div>
           </dl>
           <div className="settings-status">
-            <span className={`status-dot ${signedIn ? "" : "neutral"}`} />{" "}
+            <span className={`status-dot ${signedIn ? "ok" : "neutral"}`} />{" "}
             {signedIn ? "Signed in" : "Not signed in"}
           </div>
           {signedIn ? (

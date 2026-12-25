@@ -14,6 +14,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { getApiConfig } from "@/lib/api/client";
+import { notifyDownload } from "@/lib/activity-log";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
@@ -47,8 +48,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { useRefreshOnActivate } from "../use-activate-refresh";
-
+import { DatasetSourceBadge } from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 const FREQUENCIES = [
   { value: "D", label: "Daily (D)" },
   { value: "W", label: "Weekly (W)" },
@@ -242,10 +243,9 @@ function SummaryCards({ data }: { data: ForecastData }) {
 export function ForecastStudio() {
   const backend = useBackend();
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/forecasting", ["forecast-columns"]);
   const { configured, doc, datasets } = backend;
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
-  const [datasetId, setDatasetId] = useState("");
+  const [datasetId, setDatasetId] = usePersistentState("page-state:forecasting:dataset", "");
   const [dateColumn, setDateColumn] = useState("");
   const [targetColumn, setTargetColumn] = useState("");
   const [periods, setPeriods] = useState("12");
@@ -254,7 +254,7 @@ export function ForecastStudio() {
   const [seasonalPeriod, setSeasonalPeriod] = useState("12");
   const [result, setResult] = useState<ForecastData | null>(null);
 
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const selectedDataset = datasetId;
 
   // Column names/types come from the dataset profile (authoritative
   // column_details), with the preview endpoint as fallback.
@@ -326,6 +326,11 @@ export function ForecastStudio() {
       keys.join(","),
       ...rows.map((r) => keys.map((k) => esc((r as Record<string, unknown>)[k])).join(",")),
     ].join("\n");
+    notifyDownload({
+      title: "Forecast exported",
+      detail: `forecast-${selectedDataset}.csv`,
+      to: "/forecasting",
+    });
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -401,7 +406,10 @@ export function ForecastStudio() {
                 }}
                 disabled={!datasets.length}
               >
-                <SelectTrigger aria-label="Select dataset">
+                <SelectTrigger
+                  className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+                  aria-label="Select dataset"
+                >
                   <SelectValue
                     placeholder={backend.datasetsPending ? "Loading datasets…" : "Select a dataset"}
                   />
@@ -414,6 +422,7 @@ export function ForecastStudio() {
                   ))}
                 </SelectContent>
               </Select>
+              <DatasetSourceBadge datasetId={selectedDataset} version="cleaned" />
             </div>
             <div className="config-field">
               <Label>Date column</Label>

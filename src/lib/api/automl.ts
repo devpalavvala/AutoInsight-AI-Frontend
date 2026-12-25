@@ -146,7 +146,11 @@ export async function trainModel(ops: AutomlOps, params: TrainParams): Promise<u
   if (!Object.keys(fields).some((k) => /target/i.test(k)))
     fields["target_column"] = params.targetColumn;
   if (!Object.keys(fields).some((k) => /task|type/i.test(k))) fields["task_type"] = params.taskType;
-  return apiFetch(path, { method: "POST", body: buildForm(fields, ops.train.contentTypes) });
+  const separator = path.includes("?") ? "&" : "?";
+  return apiFetch(`${path}${separator}dataset_version=cleaned`, {
+    method: "POST",
+    body: buildForm(fields, ops.train.contentTypes),
+  });
 }
 
 export async function listModels(ops: AutomlOps): Promise<unknown> {
@@ -163,6 +167,8 @@ export interface PredictParams {
 export async function predictModel(ops: AutomlOps, params: PredictParams): Promise<unknown> {
   if (!ops.predict) throw new Error("No prediction endpoint found in the API schema.");
   const path = fillOpPath(ops.predict, { datasetId: params.datasetId, modelId: params.modelId });
+  const separator = path.includes("?") ? "&" : "?";
+  const cleanedPath = `${path}${separator}dataset_version=cleaned`;
   const fields: Record<string, string | Blob> = { model_id: params.modelId };
   const names = ops.predict.bodyFields;
   for (const name of names) {
@@ -177,10 +183,10 @@ export async function predictModel(ops: AutomlOps, params: PredictParams): Promi
   if (params.file && ops.predict.contentTypes.some((c) => c.includes("multipart"))) {
     const fd = new FormData();
     for (const [k, v] of Object.entries(fields)) fd.append(k, v);
-    return apiFetch(path, { method: "POST", body: fd });
+    return apiFetch(cleanedPath, { method: "POST", body: fd });
   }
   if (params.file) fields["file"] = params.file;
-  return apiFetch(path, { method: "POST", body: buildForm(fields, ops.predict.contentTypes) });
+  return apiFetch(cleanedPath, { method: "POST", body: buildForm(fields, ops.predict.contentTypes) });
 }
 
 /* ---------- response normalization (shape-tolerant, no invented fields) ---------- */

@@ -15,6 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import { getApiConfig } from "@/lib/api/client";
+import { notifyDownload } from "@/lib/activity-log";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
@@ -43,8 +44,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TrainingResults } from "./training-results";
 import { metricLabel } from "@/lib/utils";
-import { useRefreshOnActivate } from "../use-activate-refresh";
-
+import { DatasetSourceBadge } from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 /* ---------- prediction payload helpers ---------- */
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -147,10 +148,9 @@ export function AutomlStudio() {
   const backend = useBackend();
   const { configured, doc, datasets } = backend;
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/automl", ["automl-models", "dataset-columns"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
   const [tab, setTab] = useState<StudioTab>("training");
-  const [datasetId, setDatasetId] = useState("");
+  const [datasetId, setDatasetId] = usePersistentState("page-state:automl:dataset", "");
   const [targetColumn, setTargetColumn] = useState("");
   const [taskType, setTaskType] = useState("auto");
   const [trainingResult, setTrainingResult] = useState<TrainingResult | null>(null);
@@ -163,7 +163,7 @@ export function AutomlStudio() {
   const [predictError, setPredictError] = useState<unknown>(null);
 
   const ops = useMemo<AutomlOps>(() => discoverAutomlOps(doc), [doc]);
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const selectedDataset = datasetId;
 
   // Column names for the target selector: the profile endpoint returns the
   // authoritative column_details[].name list; preview is the fallback.
@@ -274,6 +274,11 @@ export function AutomlStudio() {
 
   const downloadPredictions = () => {
     if (!prediction) return;
+    notifyDownload({
+      title: "Predictions downloaded",
+      detail: selectedModel?.name ?? "Model predictions",
+      to: "/automl",
+    });
     const csv = predictionsToCsv(prediction);
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
@@ -325,7 +330,10 @@ export function AutomlStudio() {
             }}
             disabled={!datasets.length}
           >
-            <SelectTrigger className="dataset-select" aria-label="Select dataset">
+            <SelectTrigger
+              className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+              aria-label="Select dataset"
+            >
               <SelectValue
                 placeholder={backend.datasetsPending ? "Loading datasets…" : "Select a dataset"}
               />
@@ -338,14 +346,8 @@ export function AutomlStudio() {
               ))}
             </SelectContent>
           </Select>
-          <span className="status-dot neutral" />
-          <span>
-            {!ops.train && doc
-              ? "No training endpoint in schema"
-              : ops.train
-                ? "Training endpoint ready"
-                : "Inspecting schema…"}
-          </span>
+          <span className={`status-dot ${selectedDataset ? "ok" : "neutral"}`} />
+          <DatasetSourceBadge datasetId={selectedDataset} version="cleaned" />
         </div>
         <div className="toolbar-actions">
           <button
@@ -794,8 +796,7 @@ export function AutomlStudio() {
       <div className="tool-info">
         <Info size={16} />
         <span>
-          Train, evaluate, explain and predict — all results are computed securely on your
-          dataset.
+          Train, evaluate, explain and predict — all results are computed securely on your dataset.
         </span>
       </div>
 

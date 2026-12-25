@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, getApiConfig } from "@/lib/api/client";
+import { notifyDownload } from "@/lib/activity-log";
 import { useBackend } from "@/lib/api/use-backend";
 import {
   VIZ_ENDPOINTS,
@@ -37,7 +38,8 @@ import { AuthButton } from "../auth-button";
 import { PageTitle } from "../tool-pages";
 import { PlotlyFigure } from "./plotly-figure";
 import { AnalyticsCharts } from "./analytics-charts";
-import { useRefreshOnActivate } from "../use-activate-refresh";
+import { DatasetSourceBadge } from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 import { EndpointError, ResultView } from "../analysis/result-view";
 import {
   Select,
@@ -205,17 +207,27 @@ function VizCard({ item, onExpand }: { item: VizItem; onExpand: (item: VizItem) 
             aria-label={`Download ${item.title}`}
             disabled={!canDownload}
             onClick={() => {
+              const notify = () =>
+                notifyDownload({
+                  title: "Chart downloaded",
+                  detail: item.title,
+                  to: "/visualizations",
+                });
               if (item.image) {
                 downloadDataUrl(item.image, filename);
+                notify();
               } else if (item.figure) {
                 void downloadPlotlyPng(bodyRef.current, filename).then((ok) => {
                   if (!ok && bodyRef.current?.querySelector("svg"))
                     downloadChartPng(bodyRef.current, filename);
+                  notify();
                 });
               } else if (bodyRef.current?.querySelector("svg")) {
                 downloadChartPng(bodyRef.current, filename);
+                notify();
               } else if (item.data !== null && item.data !== undefined) {
                 downloadJson(item.data, filename);
+                notify();
               }
             }}
           >
@@ -253,10 +265,12 @@ export function VisualizationStudio() {
   const backend = useBackend();
   const { configured, doc, datasets } = backend;
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/visualizations", ["viz"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
-  const [datasetId, setDatasetId] = useState("");
-  const [runDataset, setRunDataset] = useState<string | null>(null);
+  const [datasetId, setDatasetId] = usePersistentState("page-state:visualizations:dataset", "");
+  const [runDataset, setRunDataset] = usePersistentState<string | null>(
+    "page-state:visualizations:run",
+    null,
+  );
   const [category, setCategory] = useState<Category>("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [params, setParams] = useState<Record<string, string>>({});
@@ -264,7 +278,7 @@ export function VisualizationStudio() {
   const [fullscreen, setFullscreen] = useState(false);
   const modalBodyRef = useRef<HTMLDivElement>(null);
 
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const selectedDataset = datasetId;
   const runActive = runDataset === selectedDataset && !!selectedDataset;
   const support = useMemo(() => vizEndpointSupport(doc), [doc]);
 
@@ -483,7 +497,10 @@ export function VisualizationStudio() {
         <div>
           <Database size={17} />
           <Select value={selectedDataset} onValueChange={setDatasetId} disabled={!datasets.length}>
-            <SelectTrigger className="dataset-select" aria-label="Select dataset">
+            <SelectTrigger
+              className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+              aria-label="Select dataset"
+            >
               <SelectValue
                 placeholder={backend.datasetsPending ? "Loading datasets…" : "Select a dataset"}
               />
@@ -496,6 +513,8 @@ export function VisualizationStudio() {
               ))}
             </SelectContent>
           </Select>
+          <span className={`status-dot ${selectedDataset ? "ok" : "neutral"}`} />
+          <DatasetSourceBadge datasetId={selectedDataset} version="cleaned" />
           <div className="viz-endpoint-status">
             {(Object.keys(VIZ_ENDPOINTS) as VizEndpointKey[]).map((key) => {
               const q = byKey[key];
@@ -756,17 +775,27 @@ export function VisualizationStudio() {
                 onClick={() => {
                   const filename =
                     expanded.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "chart";
+                  const notify = () =>
+                    notifyDownload({
+                      title: "Chart downloaded",
+                      detail: expanded.title,
+                      to: "/visualizations",
+                    });
                   if (expanded.image) {
                     downloadDataUrl(expanded.image, filename);
+                    notify();
                   } else if (expanded.figure) {
                     void downloadPlotlyPng(modalBodyRef.current, filename).then((ok) => {
                       if (!ok && modalBodyRef.current?.querySelector("svg"))
                         downloadChartPng(modalBodyRef.current, filename);
+                      notify();
                     });
                   } else if (modalBodyRef.current?.querySelector("svg")) {
                     downloadChartPng(modalBodyRef.current, filename);
+                    notify();
                   } else if (expanded.data !== null && expanded.data !== undefined) {
                     downloadJson(expanded.data, filename);
+                    notify();
                   }
                 }}
                 disabled={!expanded.image && !expanded.figure && expanded.data == null}

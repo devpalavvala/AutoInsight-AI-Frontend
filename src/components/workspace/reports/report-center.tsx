@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { getApiConfig } from "@/lib/api/client";
+import { notifyDownload } from "@/lib/activity-log";
 import { useBackend } from "@/lib/api/use-backend";
 import { ConnectDialog } from "../connect-dialog";
 import { AuthButton } from "../auth-button";
@@ -39,7 +40,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
-import { useRefreshOnActivate } from "../use-activate-refresh";
+import { DatasetSourceBadge, useDatasetSource } from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -50,6 +52,7 @@ import {
 } from "@/components/ui/dialog";
 
 function saveBlob(blob: Blob, filename: string) {
+  notifyDownload({ title: "Report downloaded", detail: filename, to: "/reports" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -75,6 +78,7 @@ function GeneratePanel({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const queryClient = useQueryClient();
+  const source = useDatasetSource(datasetId);
 
   // Revoke the previous preview object URL whenever a new report is generated
   // or the panel unmounts.
@@ -143,6 +147,13 @@ function GeneratePanel({
             </Select>
           </div>
         )}
+        <p className="result-note">
+          {source.loading
+            ? "Checking which dataset version this report will use…"
+            : source.hasCleaned
+              ? "This report will be generated from the cleaned dataset."
+              : "This report will be generated from the original dataset — no cleaned version exists yet."}
+        </p>
         <button
           className="primary-button train-button"
           disabled={!datasetId || mutation.isPending}
@@ -220,7 +231,7 @@ function CheckFileIcon() {
 
 /* ---------- library ---------- */
 
-function ReportLibrary({ datasetId }: { datasetId: string }) {
+function ReportLibrary({ datasetId, datasetIds }: { datasetId: string; datasetIds: string[] }) {
   const [search, setSearch] = useState("");
   const [formatFilter, setFormatFilter] = useState("all");
   const [sort, setSort] = useState<"newest" | "oldest" | "name">("newest");
@@ -237,9 +248,25 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
     retry: 1,
     queryFn: () => listReports(datasetId),
   });
+  const allQueries = useQueries({
+    queries: datasetIds.map((id) => ({
+      queryKey: ["reports", id],
+      enabled: !datasetId && !!id,
+      staleTime: 30 * 1000,
+      retry: 1,
+      queryFn: () => listReports(id),
+    })),
+  });
 
   const reports = useMemo(() => {
-    let list = normalizeReports(query.data);
+    let list = datasetId
+      ? normalizeReports(query.data).map((report) => ({ ...report, datasetId }))
+      : allQueries.flatMap((result, index) =>
+          normalizeReports(result.data).map((report) => ({
+            ...report,
+            datasetId: datasetIds[index],
+          })),
+        );
     if (search.trim()) {
       const q = search.toLowerCase();
       list = list.filter(
@@ -255,22 +282,18 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
       return sort === "newest" ? tb - ta : ta - tb;
     });
     return list;
-  }, [query.data, search, formatFilter, sort]);
+  }, [allQueries, datasetId, datasetIds, query.data, search, formatFilter, sort]);
 
   const formats = useMemo(() => {
-    const set = new Set(
-      normalizeReports(query.data)
-        .map((r) => (r.format ?? "").toLowerCase())
-        .filter(Boolean),
-    );
+    const set = new Set(reports.map((r) => (r.format ?? "").toLowerCase()).filter(Boolean));
     return [...set];
-  }, [query.data]);
+  }, [reports]);
 
   const doDownload = async (r: SavedReport) => {
     setDownloading(r.id);
     setDlError(null);
     try {
-      const { blob, filename } = await downloadReport(datasetId, r.id);
+      const { blob, filename } = await downloadReport(r.datasetId, r.id);
       saveBlob(blob, filename);
     } catch (e) {
       setDlError(e instanceof Error ? e.message : "Download failed");
@@ -283,7 +306,7 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
     setDownloading(r.id);
     setDlError(null);
     try {
-      const { blob, contentType } = await downloadReport(datasetId, r.id);
+      const { blob, contentType } = await downloadReport(r.datasetId, r.id);
       const url = URL.createObjectURL(blob);
       setPreview({ report: r, url, type: contentType || blob.type });
     } catch (e) {
@@ -346,25 +369,42 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
           <button
             className="icon-button"
             aria-label="Refresh reports"
-            onClick={() => query.refetch()}
+            onClick={() =>
+              datasetId ? query.refetch() : allQueries.forEach((result) => void result.refetch())
+            }
           >
-            <RefreshCw size={15} className={query.isFetching ? "spin" : ""} />
+            <RefreshCw
+              size={15}
+              className={
+                datasetId
+                  ? query.isFetching
+                    ? "spin"
+                    : ""
+                  : allQueries.some((result) => result.isFetching)
+                    ? "spin"
+                    : ""
+              }
+            />
           </button>
         </div>
 
-        {query.isPending ? (
+        {(datasetId ? query.isPending : allQueries.some((result) => result.isPending)) ? (
           <div className="endpoint-loading">
             <Loader2 size={18} className="spin" /> Loading reports…
           </div>
-        ) : query.isError ? (
-          <EndpointError error={query.error} />
+        ) : (datasetId ? query.isError : allQueries.some((result) => result.isError)) ? (
+          <EndpointError
+            error={datasetId ? query.error : allQueries.find((result) => result.error)?.error}
+          />
         ) : reports.length === 0 ? (
           <div className="viz-no-data">
             <FileText size={22} />
             <p>
               {search || formatFilter !== "all"
                 ? "No reports match your filters."
-                : "No saved reports for this dataset yet — generate one above."}
+                : datasetId
+                  ? "No saved reports for this dataset yet — generate one above."
+                  : "No saved reports found."}
             </p>
           </div>
         ) : (
@@ -458,11 +498,10 @@ function ReportLibrary({ datasetId }: { datasetId: string }) {
 export function ReportCenter() {
   const backend = useBackend();
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/reports", ["reports", "automl-models"]);
   const { configured, doc, datasets } = backend;
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
-  const [datasetId, setDatasetId] = useState("");
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const [datasetId, setDatasetId] = usePersistentState("page-state:reports:dataset", "");
+  const selectedDataset = datasetId;
 
   // Saved models for the optional model selector — only those tied to the
   // selected dataset are offered.
@@ -509,7 +548,10 @@ export function ReportCenter() {
         <div>
           <Database size={17} />
           <Select value={selectedDataset} onValueChange={setDatasetId} disabled={!datasets.length}>
-            <SelectTrigger className="dataset-select" aria-label="Select dataset">
+            <SelectTrigger
+              className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+              aria-label="Select dataset"
+            >
               <SelectValue
                 placeholder={backend.datasetsPending ? "Loading datasets…" : "Select a dataset"}
               />
@@ -522,8 +564,8 @@ export function ReportCenter() {
               ))}
             </SelectContent>
           </Select>
-          <span className="status-dot neutral" />
-          <span>{selectedDataset ? "Reports are scoped to this dataset" : "Select a dataset"}</span>
+          <span className={`status-dot ${selectedDataset ? "ok" : "neutral"}`} />
+          <DatasetSourceBadge datasetId={selectedDataset} />
         </div>
         <div className="toolbar-actions">
           <button
@@ -540,22 +582,25 @@ export function ReportCenter() {
         </div>
       </div>
 
-      {selectedDataset ? (
-        <div className="automl-grid">
+      <div className="automl-grid">
+        {selectedDataset ? (
           <GeneratePanel datasetId={selectedDataset} models={datasetModels} />
-          <div className="automl-results-col">
-            <ReportLibrary datasetId={selectedDataset} />
-          </div>
+        ) : (
+          <section className="panel large-empty tool-empty">
+            <span className="empty-icon">
+              <FileText size={30} />
+            </span>
+            <h2>No dataset selected</h2>
+            <p>Choose a dataset above to generate reports.</p>
+          </section>
+        )}
+        <div className="automl-results-col">
+          <ReportLibrary
+            datasetId={selectedDataset}
+            datasetIds={datasets.map((dataset) => dataset.id)}
+          />
         </div>
-      ) : (
-        <section className="panel large-empty tool-empty">
-          <span className="empty-icon">
-            <FileText size={30} />
-          </span>
-          <h2>No dataset selected</h2>
-          <p>Choose a dataset above to generate reports and browse the saved report library.</p>
-        </section>
-      )}
+      </div>
 
       <div className="tool-info">
         <Info size={16} />

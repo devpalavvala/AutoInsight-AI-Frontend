@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -15,24 +15,36 @@ import {
   cellText,
   formatBytes,
   formatDate,
+  getCleanedInfo,
   getDataset,
   previewDataset,
   runDatasetAnalysis,
 } from "@/lib/api/datasets";
+import {
+  DatasetSourceBadge,
+  DatasetVersionSelector,
+  useDatasetSource,
+  useDatasetVersion,
+  datasetVersionLabel,
+} from "../dataset-source";
 import { ResultView, EndpointError } from "../analysis/result-view";
 import { PageTitle } from "../tool-pages";
-import { useRefreshOnActivate } from "../use-activate-refresh";
 
 type Tab = "preview" | "profile" | "eda";
 
 export function DatasetDetails({ datasetId }: { datasetId: string }) {
-  useRefreshOnActivate("/datasets/", ["dataset-meta", "dataset-preview"]);
   const [tab, setTab] = useState<Tab>("preview");
   const [analysis, setAnalysis] = useState<Partial<Record<"profile" | "eda", unknown>>>({});
   const [analysisErrors, setAnalysisErrors] = useState<Partial<Record<"profile" | "eda", string>>>(
     {},
   );
   const [running, setRunning] = useState<"profile" | "eda" | "">("");
+  const [datasetVersion, setDatasetVersion] = useDatasetVersion(datasetId);
+  const datasetSource = useDatasetSource(datasetId);
+
+  useEffect(() => {
+    setAnalysis({});
+  }, [datasetVersion]);
 
   const metaQuery = useQuery({
     queryKey: ["dataset-meta", datasetId],
@@ -40,9 +52,9 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
     queryFn: () => getDataset(datasetId),
   });
   const previewQuery = useQuery({
-    queryKey: ["dataset-preview", datasetId],
+    queryKey: ["dataset-preview", datasetId, datasetVersion],
     retry: 1,
-    queryFn: () => previewDataset(datasetId),
+    queryFn: () => previewDataset(datasetId, datasetVersion),
     enabled: metaQuery.isSuccess,
   });
 
@@ -57,7 +69,7 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
     setAnalysisErrors((old) => ({ ...old, [mode]: "" }));
     setTab(mode);
     try {
-      const result = await runDatasetAnalysis(datasetId, mode);
+      const result = await runDatasetAnalysis(datasetId, mode, datasetVersion);
       setAnalysis((old) => ({ ...old, [mode]: result }));
     } catch (e) {
       setAnalysisErrors((old) => ({
@@ -69,6 +81,7 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
     }
   }
 
+  const cleaned = getCleanedInfo(metadata ?? null);
   const details: [string, unknown][] = [
     ["File format", metadata?.["file_type"]],
     ["Rows", preview?.rows ?? metadata?.["row_count"]],
@@ -125,14 +138,63 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
       {metadata && (
         <>
           <section className="panel endpoint-card">
+            <div className="endpoint-body">
+              <DatasetVersionSelector
+                datasetId={datasetId}
+                value={datasetVersion}
+                onChange={setDatasetVersion}
+                hasCleaned={datasetSource.hasCleaned}
+                loading={datasetSource.loading}
+              />
+              <p className="dataset-preview-note">Source: {datasetVersionLabel(datasetVersion)}</p>
+            </div>
+          </section>
+          <section className="panel endpoint-card">
             <header className="endpoint-head">
               <div>
                 <span className="method-badge">METADATA</span>
                 <h3 className="endpoint-title">Dataset metadata</h3>
               </div>
-              <span className="viz-source">ID: {datasetId}</span>
+              <span className="viz-source">
+                ID: {datasetId}{" "}
+                <DatasetSourceBadge datasetId={datasetId} version={datasetVersion} />
+              </span>
             </header>
             <div className="endpoint-body">
+              <div className="dataset-version-summary">
+                <section aria-label="Original or uncleaned dataset">
+                  <h4>Original / uncleaned</h4>
+                  <p>
+                    {cellText(metadata?.["filename"])} · {cellText(metadata?.["file_type"])}
+                  </p>
+                  <p>
+                    {preview?.rows ?? metadata?.["row_count"] ?? "—"} rows ·{" "}
+                    {preview?.columns ?? metadata?.["column_count"] ?? "—"} columns
+                  </p>
+                  <p>
+                    Uploaded{" "}
+                    {formatDate(
+                      typeof metadata?.["created_at"] === "string" ? metadata["created_at"] : null,
+                    )}
+                  </p>
+                </section>
+                <section aria-label="Cleaned dataset">
+                  <h4>Cleaned</h4>
+                  {cleaned.storagePath ? (
+                    <>
+                      <p>
+                        {cleaned.filename ?? "Cleaned dataset"} · {cleaned.fileFormat ?? "—"}
+                      </p>
+                      <p>
+                        {cleaned.rowCount ?? "—"} rows · {cleaned.columnCount ?? "—"} columns
+                      </p>
+                      <p>Cleaned {formatDate(cleaned.cleanedAt)}</p>
+                    </>
+                  ) : (
+                    <p>Unavailable — complete cleaning to create this version.</p>
+                  )}
+                </section>
+              </div>
               <dl className="dataset-meta">
                 {details.map(([label, value]) => (
                   <div key={label}>
@@ -248,6 +310,9 @@ export function DatasetDetails({ datasetId }: { datasetId: string }) {
 
               {tab !== "preview" && (
                 <>
+                  <p className="dataset-preview-note">
+                    Source: {datasetVersionLabel(datasetVersion)}
+                  </p>
                   {running === tab && (
                     <div className="endpoint-loading">
                       <Loader2 size={18} className="spin" /> Running{" "}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,6 +17,7 @@ import {
   Sparkles,
   Trash2,
   User,
+  X,
 } from "lucide-react";
 import { ApiError, getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
@@ -75,7 +76,15 @@ import {
 } from "@/lib/api/query";
 import { assistantService } from "@/lib/api/assistant";
 import { renderMarkdown } from "@/lib/markdown";
-import { useRefreshOnActivate } from "../use-activate-refresh";
+import {
+  DatasetSourceBadge,
+  DatasetVersionSelector,
+  datasetVersionLabel,
+  useDatasetSource,
+  useDatasetVersion,
+  type DatasetVersion,
+} from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 
 /* ---------- routing ---------- */
 
@@ -252,11 +261,13 @@ function SessionSidebar({
   activeId,
   onSelect,
   onNew,
+  embedded = false,
 }: {
   datasetId: string;
   activeId: string | null;
   onSelect: (s: ChatSession) => void;
   onNew: () => void;
+  embedded?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [pendingDelete, setPendingDelete] = useState<ChatSession | null>(null);
@@ -280,7 +291,7 @@ function SessionSidebar({
   });
 
   return (
-    <section className="panel session-sidebar">
+    <section className={embedded ? "session-sidebar embedded" : "panel session-sidebar"}>
       <div className="session-sidebar-head">
         <span className="session-sidebar-title">
           <History size={14} /> Conversations
@@ -384,6 +395,7 @@ function ChatInputBar({
   setInput,
   pending,
   disabled,
+  datasetSelected,
   placeholder,
   onSubmit,
 }: {
@@ -393,46 +405,55 @@ function ChatInputBar({
   setInput: (v: string) => void;
   pending: boolean;
   disabled?: boolean;
+  datasetSelected: boolean;
   placeholder: string;
   onSubmit: () => void;
 }) {
   return (
-    <form
-      className="chat-input-bar"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit();
-      }}
-    >
-      <div className="topk-field">
-        <Label htmlFor="insights-topk">Top K</Label>
-        <Input
-          id="insights-topk"
-          type="number"
-          min={1}
-          max={20}
-          value={topK}
-          onChange={(e) => setTopK(e.target.value)}
-          aria-label="Retrieval top-k"
-        />
-      </div>
-      <Input
-        className="chat-input"
-        placeholder={placeholder}
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        maxLength={2000}
-        aria-label="Question"
-      />
-      <button
-        type="submit"
-        className="primary-button send-button"
-        disabled={!input.trim() || pending || disabled}
+    <div className="chat-input-wrap">
+      {!datasetSelected && (
+        <div className="chat-dataset-warning" role="status">
+          <Database size={14} />
+          Please select a dataset to send messages.
+        </div>
+      )}
+      <form
+        className="chat-input-bar"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit();
+        }}
       >
-        {pending ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
-        Send
-      </button>
-    </form>
+        <div className="topk-field">
+          <Label htmlFor="insights-topk">Top K</Label>
+          <Input
+            id="insights-topk"
+            type="number"
+            min={1}
+            max={20}
+            value={topK}
+            onChange={(e) => setTopK(e.target.value)}
+            aria-label="Retrieval top-k"
+          />
+        </div>
+        <Input
+          className="chat-input"
+          placeholder={placeholder}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          maxLength={2000}
+          aria-label="Question"
+        />
+        <button
+          type="submit"
+          className="primary-button send-button"
+          disabled={!input.trim() || pending || disabled}
+        >
+          {pending ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
+          Send
+        </button>
+      </form>
+    </div>
   );
 }
 
@@ -742,7 +763,17 @@ const SUGGESTED = [
   "What is the average of a numeric column?",
 ];
 
-function InsightsChat({ datasetId, configured }: { datasetId: string; configured: boolean }) {
+function InsightsChat({
+  datasetId,
+  configured,
+  datasetVersion,
+  datasets,
+}: {
+  datasetId: string;
+  configured: boolean;
+  datasetVersion: DatasetVersion;
+  datasets: { id: string; label: string }[];
+}) {
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<InsightMsg[]>([]);
   const [input, setInput] = useState("");
@@ -754,9 +785,40 @@ function InsightsChat({ datasetId, configured }: { datasetId: string; configured
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pending, setPending] = useState(false);
   const [pendingEngine, setPendingEngine] = useState<Engine | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef(false);
   const msgId = useRef(0);
+
+  useEffect(() => {
+    setSessionId(null);
+    setMessages([]);
+    setNextBeforeId(null);
+  }, [datasetVersion]);
+
+  const historyQueries = useQueries({
+    queries: (datasetId ? [datasetId] : datasets.map((dataset) => dataset.id)).map((id) => ({
+      queryKey: ["chat-sessions", id],
+      enabled: !!id,
+      staleTime: 15 * 1000,
+      retry: 1,
+      queryFn: () => listSessions(id, { limit: 50 }),
+    })),
+  });
+  const historyDatasetIds = useMemo(
+    () => (datasetId ? [datasetId] : datasets.map((dataset) => dataset.id)),
+    [datasetId, datasets],
+  );
+  const sessions = useMemo(
+    () =>
+      historyQueries.flatMap((result, index) =>
+        (result.data ?? []).map((session) => ({
+          ...session,
+          datasetId: historyDatasetIds[index],
+        })),
+      ),
+    [historyQueries, historyDatasetIds],
+  );
 
   // Auto-scroll to newest message.
   useEffect(() => {
@@ -764,7 +826,10 @@ function InsightsChat({ datasetId, configured }: { datasetId: string; configured
   }, [messages.length, loadingHistory]);
 
   const loadHistory = async (sid: string, beforeId?: string, prepend = false) => {
-    const page = await getHistory(datasetId, sid, { limit: 30, beforeId });
+    const session = sessions.find((item) => item.id === sid);
+    const historyDatasetId = session?.datasetId ?? datasetId;
+    if (!historyDatasetId) return 0;
+    const page = await getHistory(historyDatasetId, sid, { limit: 30, beforeId });
     const msgs = turnsToMessages(page.turns);
     setMessages((m) => (prepend ? [...msgs, ...m] : msgs));
     setNextBeforeId(page.nextBeforeId);
@@ -804,7 +869,11 @@ function InsightsChat({ datasetId, configured }: { datasetId: string; configured
   /** AI Analyst path — persistent, session-backed, markdown answer. */
   const askAnalyst = async (question: string, sid: string | null, k: number, reason: string) => {
     try {
-      const result = await askDataset(datasetId, question, { sessionId: sid, topK: k });
+      const result = await askDataset(datasetId, question, {
+        sessionId: sid,
+        topK: k,
+        datasetVersion,
+      });
       setSessionId(result.sessionId);
       queryClient.invalidateQueries({ queryKey: ["chat-sessions", datasetId] });
       pushAssistant({
@@ -875,6 +944,14 @@ function InsightsChat({ datasetId, configured }: { datasetId: string; configured
   const send = async (question: string) => {
     const q = question.trim();
     if (!q || pending || sendingRef.current) return;
+    if (!datasetId) {
+      pushUser(q);
+      pushAssistant({
+        text: "Please select a dataset before sending a message.",
+      });
+      setInput("");
+      return;
+    }
     const { engine, reason } = routeQuestion(q);
     sendingRef.current = true;
     setPending(true);
@@ -934,160 +1011,227 @@ function InsightsChat({ datasetId, configured }: { datasetId: string; configured
     <>
       <div className="insights-sidebar">
         <KnowledgePanel datasetId={datasetId} />
-        <SessionSidebar
-          datasetId={datasetId}
-          activeId={sessionId}
-          onSelect={selectSession}
-          onNew={newConversation}
-        />
       </div>
 
       <section className="panel chat-panel analyst-chat">
         <header className="endpoint-head">
           <div>
             <SourceBadge label="AI Insights" />
-            <h3 className="endpoint-title">{sessionId ? "Conversation" : "New conversation"}</h3>
+            <span
+              className={`source-badge ${datasetVersion === "cleaned" ? "source-cleaned" : "source-original"}`}
+            >
+              Source: {datasetVersionLabel(datasetVersion)}
+            </span>
           </div>
-          <button
-            className="secondary-button"
-            onClick={newConversation}
-            disabled={!sessionId && !messages.length}
-          >
-            <MessageSquarePlus size={15} /> New conversation
-          </button>
+          <div className="chat-header-actions">
+            <button
+              className="icon-button"
+              aria-label={historyOpen ? "Hide conversations" : "Show conversations"}
+              aria-pressed={historyOpen}
+              onClick={() => setHistoryOpen((v) => !v)}
+            >
+              <History size={16} />
+            </button>
+            <button
+              className="icon-button"
+              onClick={newConversation}
+              disabled={!sessionId && !messages.length}
+              aria-label="New conversation"
+              title="New conversation"
+            >
+              <MessageSquarePlus size={16} />
+            </button>
+          </div>
         </header>
 
-        <div className="chat-messages analyst-messages" aria-live="polite">
-          {loadingHistory ? (
-            <div className="endpoint-loading">
-              <Loader2 size={18} className="spin" /> Loading conversation…
-            </div>
-          ) : (
-            <>
-              {nextBeforeId && (
-                <button
-                  className="secondary-button load-older"
-                  onClick={loadOlder}
-                  disabled={loadingOlder}
-                >
-                  {loadingOlder ? <Loader2 size={14} className="spin" /> : <History size={14} />}
-                  Load earlier messages
-                </button>
-              )}
-              {historyError && <p className="result-error">{historyError}</p>}
-              {messages.length === 0 && !historyError && (
-                <div className="chat-empty">
-                  <Bot size={28} />
-                  <p>
-                    Ask anything about this dataset — analytical questions are answered by the query
-                    engine, evidence requests by vector search, and everything else by the AI
-                    Analyst.
-                  </p>
-                  <div className="suggested-questions">
-                    {SUGGESTED.map((q) => (
-                      <button key={q} className="suggested-chip" onClick={() => void send(q)}>
-                        {q}
-                      </button>
-                    ))}
+        <div className="chat-main">
+          {historyOpen && (
+            <aside className="chat-history-panel">
+              {datasetId ? (
+                <SessionSidebar
+                  embedded
+                  datasetId={datasetId}
+                  activeId={sessionId}
+                  onSelect={selectSession}
+                  onNew={newConversation}
+                />
+              ) : (
+                <section className="session-sidebar embedded">
+                  <div className="session-sidebar-head">
+                    <span className="session-sidebar-title">
+                      <History size={14} /> Conversations
+                    </span>
+                    <button
+                      className="icon-button"
+                      aria-label="Close conversations"
+                      onClick={() => setHistoryOpen(false)}
+                    >
+                      <X size={15} />
+                    </button>
                   </div>
-                </div>
-              )}
-              {messages.map((msg) => (
-                <div key={msg.id} className={`analyst-msg ${msg.role}`}>
-                  <div className="chat-avatar">
-                    {msg.role === "user" ? <User size={15} /> : <Bot size={15} />}
-                  </div>
-                  <div className="analyst-bubble">
-                    {msg.role === "assistant" ? (
-                      <>
-                        {msg.source && (
-                          <SourceBadge label={SOURCE_LABELS[msg.source] ?? msg.source} />
-                        )}
-                        {msg.text && (
-                          <div
-                            className="md-answer"
-                            dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
-                          />
-                        )}
-                        {msg.pendingReason && (
-                          <p className="result-note pending-note">
-                            <Info size={13} /> {msg.pendingReason}
-                          </p>
-                        )}
-                        {msg.query && (
-                          <QueryResultView
-                            answer={msg.query}
-                            onExplain={() => explainResult(msg)}
-                          />
-                        )}
-                        {msg.evidence && msg.evidence.length > 0 && (
-                          <div className="evidence-list">
-                            <p className="evidence-label">
-                              Retrieved evidence ({msg.evidence.length})
-                            </p>
-                            {msg.evidence.map((e, i) => (
-                              <EvidenceCard key={e.id} e={e} index={i} />
-                            ))}
-                          </div>
-                        )}
-                        {msg.source === "rag" &&
-                          !msg.evidence?.length &&
-                          !msg.text &&
-                          !msg.pendingReason && (
-                            <p className="result-note">No matching evidence found.</p>
-                          )}
-                        {msg.error && <p className="result-error">{msg.error}</p>}
-                        {msg.routeReason && (
-                          <p className="result-note route-note">
-                            Routed to {SOURCE_LABELS[msg.source ?? "analyst"]} — {msg.routeReason}
-                          </p>
-                        )}
-                        <button
-                          className="icon-button copy-msg"
-                          aria-label="Copy response"
-                          onClick={() => copyMessage(msg)}
-                        >
-                          <Copy size={14} />
-                        </button>
-                      </>
+                  <div className="session-list">
+                    {sessions.length === 0 ? (
+                      <p className="result-note">No saved conversations yet.</p>
                     ) : (
-                      <p>{msg.text}</p>
+                      sessions.map((session) => (
+                        <button
+                          key={`${session.datasetId}:${session.id}`}
+                          className={`session-item ${session.id === sessionId ? "active" : ""}`}
+                          onClick={() => void selectSession(session)}
+                        >
+                          <span className="session-title">{session.title}</span>
+                        </button>
+                      ))
                     )}
                   </div>
-                </div>
-              ))}
-              {pending && (
-                <div className="analyst-msg assistant">
-                  <div className="chat-avatar">
-                    <Bot size={15} />
-                  </div>
-                  <div className="analyst-bubble">
-                    <p className="result-note">
-                      <Loader2 size={12} className="spin" />{" "}
-                      {pendingEngine === "query"
-                        ? "Running query…"
-                        : pendingEngine === "rag"
-                          ? "Searching the index…"
-                          : "Analyzing…"}
-                    </p>
-                  </div>
-                </div>
+                </section>
               )}
-            </>
+            </aside>
           )}
-          <div ref={bottomRef} />
-        </div>
+          <div className="chat-main-col">
+            <div className="chat-messages analyst-messages" aria-live="polite">
+              {loadingHistory ? (
+                <div className="endpoint-loading">
+                  <Loader2 size={18} className="spin" /> Loading conversation…
+                </div>
+              ) : (
+                <>
+                  {nextBeforeId && (
+                    <button
+                      className="secondary-button load-older"
+                      onClick={loadOlder}
+                      disabled={loadingOlder}
+                    >
+                      {loadingOlder ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <History size={14} />
+                      )}
+                      Load earlier messages
+                    </button>
+                  )}
+                  {historyError && <p className="result-error">{historyError}</p>}
+                  {messages.length === 0 && !historyError && (
+                    <div className="chat-empty">
+                      <Bot size={28} />
+                      <p>
+                        Ask anything about this dataset — analytical questions are answered by the
+                        query engine, evidence requests by vector search, and everything else by the
+                        AI Analyst.
+                      </p>
+                      <div className="suggested-questions">
+                        {SUGGESTED.map((q) => (
+                          <button key={q} className="suggested-chip" onClick={() => void send(q)}>
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {messages.map((msg) => (
+                    <div key={msg.id} className={`analyst-msg ${msg.role}`}>
+                      <div className="chat-avatar">
+                        {msg.role === "user" ? <User size={15} /> : <Bot size={15} />}
+                      </div>
+                      <div className="analyst-bubble">
+                        {msg.role === "assistant" ? (
+                          <>
+                            {msg.source && (
+                              <SourceBadge label={SOURCE_LABELS[msg.source] ?? msg.source} />
+                            )}
+                            {msg.text && (
+                              <div
+                                className="md-answer"
+                                dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
+                              />
+                            )}
+                            {msg.pendingReason && (
+                              <p className="result-note pending-note">
+                                <Info size={13} /> {msg.pendingReason}
+                              </p>
+                            )}
+                            {msg.query && (
+                              <QueryResultView
+                                answer={msg.query}
+                                onExplain={() => explainResult(msg)}
+                              />
+                            )}
+                            {msg.evidence && msg.evidence.length > 0 && (
+                              <div className="evidence-list">
+                                <p className="evidence-label">
+                                  Retrieved evidence ({msg.evidence.length})
+                                </p>
+                                {msg.evidence.map((e, i) => (
+                                  <EvidenceCard key={e.id} e={e} index={i} />
+                                ))}
+                              </div>
+                            )}
+                            {msg.source === "rag" &&
+                              !msg.evidence?.length &&
+                              !msg.text &&
+                              !msg.pendingReason && (
+                                <p className="result-note">No matching evidence found.</p>
+                              )}
+                            {msg.error && <p className="result-error">{msg.error}</p>}
+                            {msg.routeReason && (
+                              <p className="result-note route-note">
+                                Routed to {SOURCE_LABELS[msg.source ?? "analyst"]} —{" "}
+                                {msg.routeReason}
+                              </p>
+                            )}
+                            <button
+                              className="icon-button copy-msg"
+                              aria-label="Copy response"
+                              onClick={() => copyMessage(msg)}
+                            >
+                              <Copy size={14} />
+                            </button>
+                          </>
+                        ) : (
+                          <p>{msg.text}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {pending && (
+                    <div className="analyst-msg assistant">
+                      <div className="chat-avatar">
+                        <Bot size={15} />
+                      </div>
+                      <div className="analyst-bubble">
+                        <p className="result-note">
+                          <Loader2 size={12} className="spin" />{" "}
+                          {pendingEngine === "query"
+                            ? "Running query…"
+                            : pendingEngine === "rag"
+                              ? "Searching the index…"
+                              : "Analyzing…"}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+              <div ref={bottomRef} />
+            </div>
 
-        <ChatInputBar
-          topK={topK}
-          setTopK={setTopK}
-          input={input}
-          setInput={setInput}
-          pending={pending}
-          disabled={!configured}
-          placeholder="Ask about this dataset — analytics, evidence, or anything…"
-          onSubmit={() => void send(input)}
-        />
+            <ChatInputBar
+              topK={topK}
+              setTopK={setTopK}
+              input={input}
+              setInput={setInput}
+              pending={pending}
+              disabled={!configured}
+              datasetSelected={!!datasetId}
+              placeholder={
+                datasetId
+                  ? "Ask about this dataset — analytics, evidence, or anything…"
+                  : "Select a dataset to start chatting"
+              }
+              onSubmit={() => void send(input)}
+            />
+          </div>
+        </div>
       </section>
     </>
   );
@@ -1099,10 +1243,11 @@ export function InsightsPage() {
   const backend = useBackend();
   const { configured, datasets } = backend;
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/insights", ["chat-sessions", "rag-status"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
-  const [datasetId, setDatasetId] = useState("");
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const [datasetId, setDatasetId] = usePersistentState("page-state:insights:dataset", "");
+  const selectedDataset = datasetId;
+  const [datasetVersion, setDatasetVersion] = useDatasetVersion(datasetId);
+  const datasetSource = useDatasetSource(datasetId);
 
   return (
     <>
@@ -1132,7 +1277,10 @@ export function InsightsPage() {
         <div>
           <Database size={17} />
           <Select value={selectedDataset} onValueChange={setDatasetId} disabled={!datasets.length}>
-            <SelectTrigger className="dataset-select" aria-label="Select dataset">
+            <SelectTrigger
+              className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+              aria-label="Select dataset"
+            >
               <SelectValue
                 placeholder={backend.datasetsPending ? "Loading datasets…" : "Select a dataset"}
               />
@@ -1145,7 +1293,17 @@ export function InsightsPage() {
               ))}
             </SelectContent>
           </Select>
-          <span className="status-dot neutral" />
+          <span className={`status-dot ${selectedDataset ? "ok" : "neutral"}`} />
+          <DatasetSourceBadge datasetId={selectedDataset} version={datasetVersion} />
+          {selectedDataset && (
+            <DatasetVersionSelector
+              datasetId={selectedDataset}
+              value={datasetVersion}
+              onChange={setDatasetVersion}
+              hasCleaned={datasetSource.hasCleaned}
+              loading={datasetSource.loading}
+            />
+          )}
           <span>Questions are routed automatically — analytics, evidence or conversation</span>
         </div>
         <div className="toolbar-actions">
@@ -1163,19 +1321,15 @@ export function InsightsPage() {
         </div>
       </div>
 
-      {selectedDataset ? (
-        <div className="analyst-layout">
-          <InsightsChat key={selectedDataset} datasetId={selectedDataset} configured={configured} />
-        </div>
-      ) : (
-        <section className="panel large-empty tool-empty">
-          <span className="empty-icon">
-            <Sparkles size={30} />
-          </span>
-          <h2>No dataset selected</h2>
-          <p>Choose a dataset above to start asking questions.</p>
-        </section>
-      )}
+      <div className="analyst-layout">
+        <InsightsChat
+          key={`${selectedDataset || "no-dataset"}:${datasetVersion}`}
+          datasetId={selectedDataset}
+          configured={configured}
+          datasetVersion={datasetVersion}
+          datasets={datasets}
+        />
+      </div>
 
       <div className="tool-info">
         <Info size={16} />

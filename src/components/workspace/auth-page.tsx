@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight, BrainCircuit, Loader2, LockKeyhole, Sparkles } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,11 @@ export function AuthPage({ register: isRegister = false }: { register?: boolean 
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const signedIn = useSignedIn();
+
+  // Already signed in — skip the login form entirely.
+  useEffect(() => {
+    if (signedIn) void navigate({ to: "/" });
+  }, [signedIn, navigate]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

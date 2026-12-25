@@ -204,20 +204,20 @@ export function normalizeVisualizations(payload: unknown): VizItem[] {
 }
 
 export async function fetchVisualizations(datasetId: string): Promise<VizItem[]> {
-  const payload = await apiFetch(VIZ_ENDPOINTS.visualizations(datasetId));
+  const payload = await apiFetch(`${VIZ_ENDPOINTS.visualizations(datasetId)}?dataset_version=cleaned`);
   return normalizeVisualizations(payload);
 }
 
 export async function fetchEda(datasetId: string): Promise<unknown> {
-  return apiFetch(VIZ_ENDPOINTS.eda(datasetId));
+  return apiFetch(`${VIZ_ENDPOINTS.eda(datasetId)}?dataset_version=cleaned`);
 }
 
 export async function fetchStatistics(datasetId: string): Promise<unknown> {
-  return apiFetch(VIZ_ENDPOINTS.statistics(datasetId));
+  return apiFetch(`${VIZ_ENDPOINTS.statistics(datasetId)}?dataset_version=cleaned`);
 }
 
 export async function fetchPatterns(datasetId: string): Promise<unknown> {
-  return apiFetch(VIZ_ENDPOINTS.patterns(datasetId));
+  return apiFetch(`${VIZ_ENDPOINTS.patterns(datasetId)}?dataset_version=cleaned`);
 }
 
 /* ---------- column & parameter discovery ---------- */

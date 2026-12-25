@@ -33,7 +33,8 @@ export function forecastQueryString(p: ForecastParams): string {
 }
 
 export async function fetchForecast(datasetId: string, params: ForecastParams): Promise<unknown> {
-  return apiFetch(`${forecastPath(datasetId)}?${forecastQueryString(params)}`);
+  const qs = forecastQueryString(params);
+  return apiFetch(`${forecastPath(datasetId)}?${qs}&dataset_version=cleaned`);
 }
 
 /* ---------- response normalization ---------- */

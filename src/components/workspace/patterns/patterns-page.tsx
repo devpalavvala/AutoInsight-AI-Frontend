@@ -15,18 +15,20 @@ import { EndpointError, ResultView } from "../analysis/result-view";
 import { getApiConfig } from "@/lib/api/client";
 import { useBackend } from "@/lib/api/use-backend";
 import { fetchPatterns } from "@/lib/api/visualizations";
-import { useRefreshOnActivate } from "../use-activate-refresh";
-
+import { DatasetSourceBadge } from "../dataset-source";
+import { usePersistentState } from "../use-persistent-state";
 export function PatternsPage() {
   const backend = useBackend();
   const { configured, datasets } = backend;
   const queryClient = useQueryClient();
-  useRefreshOnActivate("/patterns", ["patterns-result"]);
   const [connectOpen, setConnectOpen] = useState(() => !getApiConfig().token);
-  const [datasetId, setDatasetId] = useState("");
-  const [runDataset, setRunDataset] = useState<string | null>(null);
+  const [datasetId, setDatasetId] = usePersistentState("page-state:patterns:dataset", "");
+  const [runDataset, setRunDataset] = usePersistentState<string | null>(
+    "page-state:patterns:run",
+    null,
+  );
 
-  const selectedDataset = datasetId || datasets[0]?.id || "";
+  const selectedDataset = datasetId;
   const runActive = runDataset === selectedDataset && !!selectedDataset;
 
   const patternsQuery = useQuery({
@@ -71,7 +73,10 @@ export function PatternsPage() {
         <div>
           <Database size={17} />
           <Select value={selectedDataset} onValueChange={setDatasetId} disabled={!datasets.length}>
-            <SelectTrigger className="dataset-select" aria-label="Select dataset">
+            <SelectTrigger
+              className={`dataset-select ${selectedDataset ? "has-value" : ""}`}
+              aria-label="Select dataset"
+            >
               <SelectValue
                 placeholder={backend.datasetsPending ? "Loading datasets…" : "Select a dataset"}
               />
@@ -84,6 +89,8 @@ export function PatternsPage() {
               ))}
             </SelectContent>
           </Select>
+          <span className={`status-dot ${selectedDataset ? "ok" : "neutral"}`} />
+          <DatasetSourceBadge datasetId={selectedDataset} version="cleaned" />
         </div>
         <button
           className="primary-button"
